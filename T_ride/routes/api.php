@@ -29,6 +29,7 @@ use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\TrustComplianceController;
 use App\Http\Controllers\Api\DriverTierController;
 use App\Http\Controllers\Api\DriverRatingController;
+use App\Http\Controllers\Api\AdminAccessLogController;
 use App\Http\Controllers\Api\AppDriverController;
 
 Route::post('register', [AuthController::class, 'register']);
@@ -384,6 +385,7 @@ Route::middleware('auth:api')->group(function () {
             Route::get('/rules', [DriverTierController::class, 'getRules']);
             Route::get('/movements', [DriverTierController::class, 'getMovements']);
             Route::post('/recalculate', [DriverTierController::class, 'recalculate']);
+            Route::put('/{tier}', [DriverTierController::class, 'updateRule']);
         });
 
         // Driver Ratings & Analytics
@@ -431,6 +433,46 @@ Route::middleware('auth:api')->group(function () {
 Route::middleware('auth:api')->group(function () {
 
         Route::get('/app/driver/heat-map', [AppDriverController::class, 'getHeatMap']);
+        Route::get('/app/driver/delivery/{id}', [AppDriverController::class, 'getDeliveryDetails']);
+
+        Route::post('/app/driver/delivery/{id}/accept', function (\Illuminate\Http\Request $request, $id) {
+            $request->merge(['action' => 'accept']);
+            return app(\App\Http\Controllers\Api\AppDriverController::class)
+                ->acceptDeliveryOrder($request, $id);
+        });
+
+        Route::post('/app/driver/delivery/{id}/decline', function (\Illuminate\Http\Request $request, $id) {
+            $request->merge(['action' => 'reject']);
+            return app(\App\Http\Controllers\Api\AppDriverController::class)
+                ->acceptDeliveryOrder($request, $id);
+        });
+
+        Route::post('/app/driver/delivery/{id}/arrived', function (\Illuminate\Http\Request $request, $id) {
+            $request->merge(['status' => 'arrived_pickup']);
+            return app(\App\Http\Controllers\Api\AppDriverController::class)
+                ->updateDeliveryStatus($request, $id);
+        });
+
+        Route::post('/app/driver/delivery/{id}/pickup', function (\Illuminate\Http\Request $request, $id) {
+            $request->merge(['status' => 'picked_up']);
+            return app(\App\Http\Controllers\Api\AppDriverController::class)
+                ->updateDeliveryStatus($request, $id);
+        });
+
+        Route::post('/app/driver/delivery/{id}/start', function (\Illuminate\Http\Request $request, $id) {
+            $request->merge(['status' => 'on_the_way']);
+            return app(\App\Http\Controllers\Api\AppDriverController::class)
+                ->updateDeliveryStatus($request, $id);
+        });
+
+        Route::post('/app/driver/delivery/{id}/complete', function (\Illuminate\Http\Request $request, $id) {
+            $request->merge(['status' => 'delivered']);
+            return app(\App\Http\Controllers\Api\AppDriverController::class)
+                ->updateDeliveryStatus($request, $id);
+        });
+
+        Route::post('/app/driver/delivery/{id}/proof', [AppDriverController::class, 'uploadDeliveryProof']);
+
 
 Route::post('/app/driver/ride/{id}/accept', function (\Illuminate\Http\Request $request, $id) {
         $request->merge(['action' => 'accept']);
@@ -618,3 +660,9 @@ Route::get('/app/courier/{id}/status', function ($id) {
     ]);
 });
 
+
+// Admin access/login logs
+Route::get('/admin/access-logs', [AdminAccessLogController::class, 'index']);
+
+// Admin access history by user
+Route::get('/admin/access-logs/user/{id}', [AdminAccessLogController::class, 'userHistory']);

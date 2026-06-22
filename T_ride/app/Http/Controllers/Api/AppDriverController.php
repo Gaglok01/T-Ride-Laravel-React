@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Helpers\ActivityLogger;
+
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\Ride;
+use App\Models\DriverReview;
 use App\Services\FirestoreRideSyncService;
 use App\Models\Driver;
 use App\Models\DispatchAttempt;
@@ -21,6 +24,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Storage;
 use Carbon\Carbon;
 use App\Services\DocumentParserService;
+use App\Services\DriverEligibilityService;
 use App\Services\FaceDetectionService;
 
 class AppDriverController extends Controller
@@ -181,6 +185,9 @@ class AppDriverController extends Controller
                     ]);
 
                     $driver->parsed_documents = $existingParsed;
+                    $driver->save();
+
+                    $driver->eligible_products = app(DriverEligibilityService::class)->calculate($driver);
                     $driver->save();
                 }
             }
@@ -405,6 +412,24 @@ class AppDriverController extends Controller
             ? round(($acceptedRequests / $totalRequests) * 100, 1)
             : 0;
 
+        $completedRequests = Ride::where('driver_id', $driver->id)
+            ->where('status', 'completed')
+            ->count();
+
+        $cancelledRequests = Ride::where('driver_id', $driver->id)
+            ->where('status', 'cancelled')
+            ->count();
+
+        $totalAcceptedForOutcome = $acceptedRequests + $cancelledRequests;
+
+        $completionRate = $totalAcceptedForOutcome > 0
+            ? round(($completedRequests / $totalAcceptedForOutcome) * 100, 1)
+            : 0;
+
+        $cancellationRate = $totalAcceptedForOutcome > 0
+            ? round(($cancelledRequests / $totalAcceptedForOutcome) * 100, 1)
+            : 0;
+
         $pendingDocuments = DocumentQueueItem::where('driver_id', $driver->id)
             ->where('status', 'pending')
             ->count();
@@ -453,6 +478,15 @@ class AppDriverController extends Controller
             && $backgroundCheckApproved
         );
 
+        $realRating = Ride::where('driver_id', $driver->id)
+            ->whereNotNull('rating')
+            ->where('rating', '>', 0)
+            ->avg('rating');
+
+        $driverRating = $realRating !== null
+            ? round((float) $realRating, 2)
+            : (float) $driver->rating;
+
         return response()->json([
             'status' => true,
             'data' => [
@@ -464,6 +498,7 @@ class AppDriverController extends Controller
                 'vehicle_model' => $driver->vehicle_model,
                 'vehicle_make' => $driver->vehicle_make,
                 'vehicle_year' => $driver->vehicle_year,
+                'eligible_products' => $driver->eligible_products ?? [],
                 'vehicle_plate_number' => $driver->vehicle_plate_number,
                 'vehicle_vin' => $driver->vehicle_vin,
                 'vehicle_color' => $driver->vehicle_color,
@@ -477,13 +512,17 @@ class AppDriverController extends Controller
                     ? asset('storage/' . $driver->image)
                     : null,
 
-                'rating' => (float) $driver->rating,
+                'rating' => $driverRating,
 
                 'total_trips' => (int) $driver->trips,
 
                 'wallet_balance' => (float) Auth::user()->wallet_balance,
 
                 'acceptance_rate' => $acceptanceRate,
+
+                'completion_rate' => $completionRate,
+
+                'cancellation_rate' => $cancellationRate,
 
                 'verified' => $driver->account_status === 'approved',
 
@@ -609,9 +648,24 @@ class AppDriverController extends Controller
             ->with(['rider'])
             ->latest()
             ->get()
-            ->map(function ($ride) use ($driverLat, $driverLng) {
+            ->map(function ($ride) use ($driverLat, $driverLng, $driver) {
                 $ride->service_type = $ride->service_type ?: 'ride';
                 $ride->order_type = $ride->service_type;
+
+                $eligibleProducts = $driver->eligible_products ?? [];
+                if (is_string($eligibleProducts)) {
+                    $decodedProducts = json_decode($eligibleProducts, true);
+                    $eligibleProducts = is_array($decodedProducts) ? $decodedProducts : [];
+                }
+                if (!is_array($eligibleProducts)) {
+                    $eligibleProducts = [];
+                }
+
+                $requiredProduct = $this->requiredProductForRide($ride);
+
+                if ($requiredProduct && !$this->driverCanServeProduct($eligibleProducts, $requiredProduct, $driver)) {
+                    return null;
+                }
 
                 $tripDistanceMiles = $this->calculateDistance(
                     $ride->pickup_lat,
@@ -648,6 +702,10 @@ class AppDriverController extends Controller
                 return $ride;
             })
             ->filter(function ($ride) use ($driverLat, $driverLng, $maxPickupMiles) {
+                if ($ride === null) {
+                    return false;
+                }
+
                 if ($driverLat === null || $driverLng === null) {
                     return false;
                 }
@@ -661,6 +719,88 @@ class AppDriverController extends Controller
             'status' => true,
             'data' => $requests
         ]);
+    }
+
+    private function driverCanServeProduct(array $eligibleProducts, string $requiredProduct, ?Driver $driver = null): bool
+    {
+        $eligibleProducts = array_values(array_unique(array_map('strval', $eligibleProducts)));
+
+        if (in_array($requiredProduct, ['Courier', 'Delivery'], true)) {
+            if (!in_array($requiredProduct, $eligibleProducts, true)) {
+                return false;
+            }
+
+            if ($requiredProduct === 'Courier' && $driver && !(bool) $driver->courier_enabled) {
+                return false;
+            }
+
+            if ($requiredProduct === 'Delivery' && $driver && !(bool) $driver->delivery_enabled) {
+                return false;
+            }
+
+            return true;
+        }
+
+        if ($driver && !(bool) $driver->bid_enabled) {
+            return false;
+        }
+
+        $levels = [
+            'T-Go' => 1,
+            'T-XL' => 2,
+            'T-Comfort' => 3,
+            'Premium' => 4,
+        ];
+
+        $requiredLevel = $levels[$requiredProduct] ?? null;
+
+        if ($requiredLevel === null) {
+            return in_array($requiredProduct, $eligibleProducts, true);
+        }
+
+        $driverLevel = 0;
+        foreach ($eligibleProducts as $product) {
+            if (isset($levels[$product])) {
+                $driverLevel = max($driverLevel, $levels[$product]);
+            }
+        }
+
+        return $driverLevel >= $requiredLevel;
+    }
+
+    private function requiredProductForRide($ride): ?string
+    {
+        $typeName = optional($ride->vehicleType)->type_name;
+
+        if (!$typeName && !empty($ride->vehicle_type_id)) {
+            $type = \App\Models\Type::find($ride->vehicle_type_id);
+            $typeName = $type?->type_name;
+        }
+
+        $serviceType = strtolower((string) ($ride->service_type ?? $ride->order_type ?? 'ride'));
+        $name = strtolower(trim((string) $typeName));
+
+        if (str_contains($serviceType, 'courier') || str_contains($name, 'courier')) {
+            return 'Courier';
+        }
+
+        if (str_contains($serviceType, 'delivery') || str_contains($name, 'delivery')) {
+            return 'Delivery';
+        }
+
+        if (str_contains($name, 'xl')) {
+            return 'T-XL';
+        }
+
+        if (str_contains($name, 'comfort')) {
+            return 'T-Comfort';
+        }
+
+        if (str_contains($name, 'elite') || str_contains($name, 'premium')) {
+            return 'Premium';
+        }
+
+        return 'T-Go';
     }
 
     /**
@@ -720,6 +860,16 @@ class AppDriverController extends Controller
                 \Log::error('Firestore accepted sync failed', ['ride_id' => $ride->id, 'error' => $e->getMessage()]);
             }
 
+            ActivityLogger::log(
+                Auth::id(),
+                'Driver',
+                'RIDE_ACCEPTED',
+                'Driver accepted ride #' . $ride->id,
+                $ride->id,
+                'Ride',
+                ['driver_id' => $driver->id, 'ride_status' => $ride->fresh()->status]
+            );
+
             return response()->json([
                 'status' => true,
                 'message' => 'Ride accepted successfully',
@@ -733,6 +883,16 @@ class AppDriverController extends Controller
                 'responded_at' => now(),
             ]);
         }
+
+        ActivityLogger::log(
+            Auth::id(),
+            'Driver',
+            'RIDE_DECLINED',
+            'Driver rejected ride #' . $ride->id,
+            $ride->id,
+            'Ride',
+            ['driver_id' => $driver->id]
+        );
 
         return response()->json([
             'status' => true,
@@ -813,6 +973,242 @@ class AppDriverController extends Controller
         ]);
     }
 
+
+    public function getDeliveryDetails(Request $request, $id)
+    {
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (!$driver) {
+            return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
+        }
+
+        $order = \App\Models\DeliveryOrder::with(['customer', 'vendor', 'items', 'eligibleProduct'])
+            ->where('id', $id)
+            ->where('driver_id', $driver->id)
+            ->first();
+
+        if (!$order) {
+            return response()->json(['status' => false, 'message' => 'Delivery order not found'], 404);
+        }
+
+        return response()->json([
+            'status' => true,
+            'data' => $order,
+        ]);
+    }
+
+    public function acceptDeliveryOrder(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'action' => 'required|in:accept,reject',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['status' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (!$driver) {
+            return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
+        }
+
+        $order = \App\Models\DeliveryOrder::where('id', $id)
+            ->where(function ($q) use ($driver) {
+                $q->whereNull('driver_id')
+                  ->orWhere('driver_id', $driver->id);
+            })
+            ->whereIn('status', ['preparing', 'assigned'])
+            ->first();
+
+        if (!$order) {
+            return response()->json(['status' => false, 'message' => 'Delivery order is no longer available'], 404);
+        }
+
+        if ($request->action === 'reject') {
+            if ((int) $order->driver_id === (int) $driver->id && $order->status === 'assigned') {
+                $order->driver_id = null;
+                $order->status = 'preparing';
+                $order->assigned_at = null;
+                $order->save();
+            }
+
+            ActivityLogger::log(
+                Auth::id(),
+                'Driver',
+                'DELIVERY_DECLINED',
+                'Driver rejected delivery order #' . $order->id,
+                $order->id,
+                'DeliveryOrder',
+                ['driver_id' => $driver->id]
+            );
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Delivery order rejected',
+            ]);
+        }
+
+        if (!empty($order->eligible_product_id)) {
+            $isEligible = false;
+
+            if (is_array($driver->eligible_products ?? null)) {
+                $isEligible = in_array((int) $order->eligible_product_id, array_map('intval', $driver->eligible_products));
+            }
+
+            if (!$isEligible && method_exists($driver, 'productEligibilities')) {
+                $isEligible = $driver->productEligibilities()
+                    ->where('eligible_product_id', $order->eligible_product_id)
+                    ->exists();
+            }
+
+            if (!$isEligible) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Driver is not eligible for this delivery product',
+                ], 422);
+            }
+        }
+
+        $order->driver_id = $driver->id;
+        $order->status = 'accepted';
+        $order->assigned_at = $order->assigned_at ?: now();
+        $order->save();
+
+        ActivityLogger::log(
+            Auth::id(),
+            'Driver',
+            'DELIVERY_ACCEPTED',
+            'Driver accepted delivery order #' . $order->id,
+            $order->id,
+            'DeliveryOrder',
+            ['driver_id' => $driver->id, 'status' => $order->status]
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Delivery order accepted successfully',
+            'data' => $order->fresh(['customer', 'vendor', 'items', 'eligibleProduct']),
+        ]);
+    }
+
+    public function updateDeliveryStatus(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'status' => 'required|in:arrived_pickup,picked_up,on_the_way,delivered,cancelled',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['status' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (!$driver) {
+            return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
+        }
+
+        $order = \App\Models\DeliveryOrder::where('id', $id)
+            ->where('driver_id', $driver->id)
+            ->first();
+
+        if (!$order) {
+            return response()->json(['status' => false, 'message' => 'Delivery order not found'], 404);
+        }
+
+        $status = $request->status;
+
+        $order->status = $status;
+
+        if ($status === 'picked_up') {
+            $order->pickup_confirmed_at = now();
+        }
+
+        if ($status === 'delivered') {
+            $order->delivered_at = now();
+        }
+
+        $order->save();
+
+        ActivityLogger::log(
+            Auth::id(),
+            'Driver',
+            'DELIVERY_STATUS_UPDATED',
+            'Driver updated delivery order #' . $order->id . ' to ' . $order->status,
+            $order->id,
+            'DeliveryOrder',
+            ['driver_id' => $driver->id, 'new_status' => $order->status]
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Delivery status updated',
+            'data' => $order->fresh(['customer', 'vendor', 'items', 'eligibleProduct']),
+        ]);
+    }
+
+    public function uploadDeliveryProof(Request $request, $id)
+    {
+        $request->validate([
+            'type' => 'required|in:pickup,delivery',
+            'photo' => 'required|image|max:5120',
+        ]);
+
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (!$driver) {
+            return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
+        }
+
+        $order = \App\Models\DeliveryOrder::where('id', $id)
+            ->where('driver_id', $driver->id)
+            ->first();
+
+        if (!$order) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Delivery order not found',
+            ], 404);
+        }
+
+        $folder = $request->type === 'pickup'
+            ? 'delivery_pickup_proofs'
+            : 'delivery_dropoff_proofs';
+
+        $path = $request->file('photo')->store($folder, 'public');
+
+        if ($request->type === 'pickup') {
+            $order->package_photo = $path;
+            $order->status = 'picked_up';
+            $order->pickup_confirmed_at = now();
+        } else {
+            $order->proof_of_delivery = $path;
+            $order->status = 'delivered';
+            $order->delivered_at = now();
+        }
+
+        $order->save();
+
+        ActivityLogger::log(
+            Auth::id(),
+            'Driver',
+            $request->type === 'pickup' ? 'DELIVERY_PICKUP_PROOF_UPLOADED' : 'DELIVERY_DELIVERY_PROOF_UPLOADED',
+            $request->type === 'pickup'
+                ? 'Driver uploaded pickup proof for delivery order #' . $order->id
+                : 'Driver uploaded delivery proof for delivery order #' . $order->id,
+            $order->id,
+            'DeliveryOrder',
+            ['driver_id' => $driver->id, 'photo_path' => $path, 'status' => $order->status]
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Delivery proof uploaded',
+            'data' => $order->fresh(['customer', 'vendor', 'items', 'eligibleProduct']),
+            'photo_url' => asset('storage/' . $path),
+        ]);
+    }
+
     public function updateRideStatus(Request $request, $id)
     {
         $validator = Validator::make($request->all(), [
@@ -867,6 +1263,24 @@ class AppDriverController extends Controller
         }
 
         $ride->update($updateData);
+
+        $eventName = match ($next) {
+            'arrived' => 'DRIVER_ARRIVED',
+            'in_progress' => 'TRIP_STARTED',
+            'completed' => 'TRIP_COMPLETED',
+            'cancelled' => 'RIDE_CANCELLED_BY_DRIVER',
+            default => 'RIDE_STATUS_UPDATED',
+        };
+
+        ActivityLogger::log(
+            Auth::id(),
+            'Driver',
+            $eventName,
+            'Driver updated ride #' . $ride->id . ' from ' . $current . ' to ' . $next,
+            $ride->id,
+            'Ride',
+            ['driver_id' => $driver->id, 'previous_status' => $current, 'new_status' => $next]
+        );
 
         if ($next === 'completed') {
             $freshRide = $ride->fresh();
@@ -1071,6 +1485,47 @@ class AppDriverController extends Controller
                 'completed_at' => $participant->completed_at,
             ]);
         }
+    }
+
+
+
+    public function rateRider(Request $request, $id)
+    {
+        $request->validate([
+            'rating' => 'required|integer|min:1|max:5',
+            'comment' => 'nullable|string',
+        ]);
+
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (!$driver) {
+            return response()->json(['status' => false, 'message' => 'Driver profile not found'], 404);
+        }
+
+        $ride = Ride::where('id', $id)
+            ->where('driver_id', $driver->id)
+            ->first();
+
+        if (!$ride || $ride->status !== 'completed') {
+            return response()->json(['status' => false, 'message' => 'Invalid ride'], 422);
+        }
+
+        DriverReview::updateOrCreate(
+            ['trip_id' => (string) $ride->id],
+            [
+                'driver_id' => $ride->driver_id,
+                'user_id' => $ride->rider_id,
+                'rating_dr' => $request->rating,
+                'driver_comment' => $request->comment,
+                'is_flagged' => $request->rating <= 2,
+                'status' => $request->rating <= 2 ? 'moderated' : 'active',
+            ]
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Rider rating submitted, thank you!'
+        ]);
     }
 
 

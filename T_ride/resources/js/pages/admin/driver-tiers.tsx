@@ -44,6 +44,7 @@ interface Movement {
 }
 
 interface Rule {
+    id: number
     name: string
     min_rating: number
     min_completion_rate: number
@@ -60,6 +61,8 @@ export default function DriverTiers() {
     const [rules, setRules] = useState<Rule[]>([])
     const [movements, setMovements] = useState<Movement[]>([])
     const [loading, setLoading] = useState(true)
+    const [savingTierId, setSavingTierId] = useState<number | null>(null)
+    const [recalculating, setRecalculating] = useState(false)
 
     useEffect(() => {
         fetchData()
@@ -84,6 +87,45 @@ export default function DriverTiers() {
         }
     }
 
+    const updateRuleField = (id: number, field: keyof Rule, value: string | number | boolean) => {
+        setRules((prev) => prev.map((rule) => {
+            if (rule.id !== id) return rule
+            return { ...rule, [field]: value }
+        }))
+    }
+
+    const saveRule = async (rule: Rule) => {
+        try {
+            setSavingTierId(rule.id)
+            await axios.put(`/admin/driver-tiers/${rule.id}`, {
+                min_rating: Number(rule.min_rating),
+                min_completion_rate: Number(rule.min_completion_rate),
+                min_trips_30d: Number(rule.min_trips_30d),
+                max_cancellations_30d: Number(rule.max_cancellations_30d),
+                surge_access: rule.surge_access,
+                is_stackable: Boolean(rule.is_stackable),
+                bonus_multiplier: Number(rule.bonus_multiplier),
+            })
+            await fetchData()
+        } catch (error) {
+            console.error("Failed to save tier rule:", error)
+        } finally {
+            setSavingTierId(null)
+        }
+    }
+
+    const recalculateAll = async () => {
+        try {
+            setRecalculating(true)
+            await axios.post('/admin/driver-tiers/recalculate')
+            await fetchData()
+        } catch (error) {
+            console.error("Failed to recalculate tiers:", error)
+        } finally {
+            setRecalculating(false)
+        }
+    }
+
     const getIcon = (name: string, size = 24) => {
         switch (name.toLowerCase()) {
             case 'diamond': return <Gem size={size} className="text-blue-400" />
@@ -99,11 +141,19 @@ export default function DriverTiers() {
             description="Rules engine for tier recalculation based on rolling metrics"
             actions={
                 <div className="flex items-center gap-3">
-                    <Button variant="ghost" className="flex items-center gap-2 text-tride-text-muted hover:text-tride-text">
+                    <Button
+                        variant="ghost"
+                        disabled={recalculating}
+                        onClick={recalculateAll}
+                        className="flex items-center gap-2 text-tride-text-muted hover:text-tride-text"
+                    >
                         <Activity size={18} />
-                        Recalculate All
+                        {recalculating ? 'Recalculating...' : 'Recalculate All'}
                     </Button>
-                    <Button className="flex items-center gap-2 bg-tride-yellow text-black hover:bg-tride-yellow/90 font-bold border-none shadow-sm h-11 px-6 rounded-xl">
+                    <Button
+                        onClick={() => setActiveTab("Tier Rules")}
+                        className="flex items-center gap-2 bg-tride-yellow text-black hover:bg-tride-yellow/90 font-bold border-none shadow-sm h-11 px-6 rounded-xl"
+                    >
                         <Settings size={18} />
                         Rules Config
                     </Button>
@@ -190,11 +240,12 @@ export default function DriverTiers() {
                                             <th className="px-4 py-4 whitespace-nowrap">Surge Access</th>
                                             <th className="px-4 py-4 whitespace-nowrap">Stackable</th>
                                             <th className="px-4 py-4 whitespace-nowrap text-right">Multiplier</th>
+                                            <th className="px-4 py-4 whitespace-nowrap text-right">Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-tride-border/50">
                                         {loading ? (
-                                            <tr><td colSpan={8} className="py-10 text-center text-tride-text-muted">Loading rules...</td></tr>
+                                            <tr><td colSpan={9} className="py-10 text-center text-tride-text-muted">Loading rules...</td></tr>
                                         ) : rules.map((row: Rule, i: number) => (
                                             <tr key={i} className="hover:bg-tride-hover/20 transition-colors">
                                                 <td className="px-4 py-5">
@@ -203,21 +254,77 @@ export default function DriverTiers() {
                                                         <span className="text-sm font-bold text-tride-text">{row.name}</span>
                                                     </div>
                                                 </td>
-                                                <td className="px-4 py-5 text-sm font-bold text-tride-text">{row.min_rating}</td>
-                                                <td className="px-4 py-5 text-sm font-bold text-tride-text">{row.min_completion_rate}%</td>
-                                                <td className="px-4 py-5 text-sm font-bold text-tride-text">{row.min_trips_30d}</td>
-                                                <td className="px-4 py-5 text-sm font-bold text-tride-text">{row.max_cancellations_30d}</td>
                                                 <td className="px-4 py-5">
-                                                    <span className="px-3 py-1 bg-tride-hover border border-tride-border rounded-lg text-[10px] font-black uppercase text-tride-text-muted whitespace-nowrap">
-                                                        {row.surge_access}
-                                                    </span>
+                                                    <input
+                                                        type="number"
+                                                        step="0.01"
+                                                        value={row.min_rating}
+                                                        onChange={(e) => updateRuleField(row.id, 'min_rating', Number(e.target.value))}
+                                                        className="w-20 rounded-lg border border-tride-border bg-white px-2 py-1 text-sm font-bold text-tride-text"
+                                                    />
                                                 </td>
                                                 <td className="px-4 py-5">
-                                                    <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase ${row.is_stackable ? 'bg-blue-600 text-white' : 'bg-red-500/10 text-red-500 border border-red-500/20'}`}>
-                                                        {row.is_stackable ? 'Yes' : 'No'}
-                                                    </span>
+                                                    <input
+                                                        type="number"
+                                                        step="0.01"
+                                                        value={row.min_completion_rate}
+                                                        onChange={(e) => updateRuleField(row.id, 'min_completion_rate', Number(e.target.value))}
+                                                        className="w-24 rounded-lg border border-tride-border bg-white px-2 py-1 text-sm font-bold text-tride-text"
+                                                    />
                                                 </td>
-                                                <td className="px-4 py-5 text-right font-black text-tride-text">{row.bonus_multiplier}x</td>
+                                                <td className="px-4 py-5">
+                                                    <input
+                                                        type="number"
+                                                        value={row.min_trips_30d}
+                                                        onChange={(e) => updateRuleField(row.id, 'min_trips_30d', Number(e.target.value))}
+                                                        className="w-20 rounded-lg border border-tride-border bg-white px-2 py-1 text-sm font-bold text-tride-text"
+                                                    />
+                                                </td>
+                                                <td className="px-4 py-5">
+                                                    <input
+                                                        type="number"
+                                                        value={row.max_cancellations_30d}
+                                                        onChange={(e) => updateRuleField(row.id, 'max_cancellations_30d', Number(e.target.value))}
+                                                        className="w-20 rounded-lg border border-tride-border bg-white px-2 py-1 text-sm font-bold text-tride-text"
+                                                    />
+                                                </td>
+                                                <td className="px-4 py-5">
+                                                    <input
+                                                        type="text"
+                                                        value={row.surge_access}
+                                                        onChange={(e) => updateRuleField(row.id, 'surge_access', e.target.value)}
+                                                        className="w-28 rounded-lg border border-tride-border bg-white px-2 py-1 text-xs font-bold text-tride-text"
+                                                    />
+                                                </td>
+                                                <td className="px-4 py-5">
+                                                    <select
+                                                        value={row.is_stackable ? 'yes' : 'no'}
+                                                        onChange={(e) => updateRuleField(row.id, 'is_stackable', e.target.value === 'yes')}
+                                                        className="w-20 rounded-lg border border-tride-border bg-white px-2 py-1 text-xs font-bold text-tride-text"
+                                                    >
+                                                        <option value="yes">Yes</option>
+                                                        <option value="no">No</option>
+                                                    </select>
+                                                </td>
+                                                <td className="px-4 py-5 text-right">
+                                                    <input
+                                                        type="number"
+                                                        step="0.01"
+                                                        value={row.bonus_multiplier}
+                                                        onChange={(e) => updateRuleField(row.id, 'bonus_multiplier', Number(e.target.value))}
+                                                        className="w-20 rounded-lg border border-tride-border bg-white px-2 py-1 text-sm font-bold text-tride-text text-right"
+                                                    />
+                                                </td>
+                                                <td className="px-4 py-5 text-right">
+                                                    <Button
+                                                        size="sm"
+                                                        disabled={savingTierId === row.id}
+                                                        onClick={() => saveRule(row)}
+                                                        className="bg-tride-yellow text-black hover:bg-tride-yellow/90 font-bold rounded-lg"
+                                                    >
+                                                        {savingTierId === row.id ? 'Saving...' : 'Save'}
+                                                    </Button>
+                                                </td>
                                             </tr>
                                         ))}
                                     </tbody>
