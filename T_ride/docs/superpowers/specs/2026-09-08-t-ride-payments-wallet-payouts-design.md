@@ -76,12 +76,27 @@ or silently rewritten to represent refunds or corrections.
 
 Card payments must use real Stripe PaymentIntents.
 
-A ride becoming completed MUST NOT by itself mark an electronic payment paid.
+For Ride Card payments, T-Ride uses authorization followed by capture:
+
+- before the ride begins, the backend creates a PaymentIntent using the
+  authoritative estimated fare and requests authorization without final capture;
+- a successful authorization permits the ride payment flow to proceed;
+- ride completion by itself MUST NOT mark the electronic payment paid;
+- when the ride is completed, the backend calculates the authoritative final fare;
+- T-Ride captures the authorized PaymentIntent for the final amount permitted by
+  the provider/payment state;
+- only authoritative Stripe confirmation of successful capture settles the
+  electronic ride payment and permits creation of the driver earning;
+- authorization/capture failures must remain recoverable payment states and must
+  not create a false driver earning.
 
 Expected lifecycle:
 
-Rider payment initiated
-→ Stripe PaymentIntent
+Authoritative estimated fare
+→ Stripe PaymentIntent authorization
+→ ride performed
+→ authoritative final fare
+→ Stripe capture
 → Stripe confirmation/webhook
 → PaymentTransaction succeeded
 → ride payment settled
@@ -202,7 +217,13 @@ Two payout experiences are supported.
 ### Standard Payout
 
 - available as fallback;
-- no T-Ride instant cash-out fee;
+- enabled/disabled by Admin;
+- scheduled daily by default;
+- payout frequency is configurable by Admin so operations may change the
+  schedule without a code deployment;
+- the driver is charged $0.00 by T-Ride for a standard payout;
+- applicable Stripe/provider costs are recorded as T-Ride costs and are not
+  deducted from the driver's requested standard payout amount;
 - uses the provider-supported standard payout path.
 
 T-Ride must not promise an instant payout when Stripe or the destination
