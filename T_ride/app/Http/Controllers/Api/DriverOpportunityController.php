@@ -112,15 +112,33 @@ class DriverOpportunityController extends Controller
                 ];
             });
 
+        $scheduleDriverId = \App\Models\Driver::query()
+            ->where('user_id', \Illuminate\Support\Facades\Auth::id())
+            ->value('id');
+
+        $scheduledRides = collect();
+        if ($scheduleDriverId !== null) {
+            $scheduledRides = \App\Models\Ride::query()
+                ->where('driver_id', $scheduleDriverId)
+                ->where('scheduled_at', '>=', now())
+                ->whereIn('status', ['scheduled', 'assigned', 'accepted', 'confirmed'])
+                ->orderBy('scheduled_at')
+                ->orderBy('id')
+                ->get([
+                    'id', 'ride_custom_id', 'service_type', 'status',
+                    'scheduled_at', 'pickup_address', 'dropoff_address',
+                ]);
+        }
+
         return response()->json([
             'status' => true,
             'data' => [
                 'promotions_count' => $promotions->count(),
                 'challenges_count' => $challenges->count(),
-                'scheduled_count' => 0,
+                'scheduled_count' => $scheduledRides->count(),
                 'promotions' => $promotions,
                 'challenges' => $challenges,
-                'scheduled_rides' => [],
+                'scheduled_rides' => $scheduledRides,
             ],
         ]);
     }

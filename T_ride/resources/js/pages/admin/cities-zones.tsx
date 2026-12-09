@@ -230,13 +230,24 @@ export default function CitiesZonesPage() {
 
     // Save handlers for create/edit modals
     const handleSaveCity = async (data: any) => {
+        const pricingAssignments = data.pricing_assignments || []
+        const cityData = { ...data }
+        delete cityData.pricing_assignments
+
+        let savedCity
+
         if (editingCity) {
-            const updated = await cityZoneService.updateCity(editingCity.id, data)
-            setCities(cities.map(c => c.id === editingCity.id ? updated : c))
+            savedCity = await cityZoneService.updateCity(editingCity.id, cityData)
+            setCities(cities.map(c => c.id === editingCity.id ? savedCity : c))
         } else {
-            const created = await cityZoneService.createCity(data)
-            setCities([created, ...cities])
+            savedCity = await cityZoneService.createCity(cityData)
+            setCities([savedCity, ...cities])
         }
+
+        if (savedCity?.id && pricingAssignments.length > 0) {
+            await cityZoneService.updateCityPricingRules(savedCity.id, pricingAssignments)
+        }
+
         setEditingCity(null)
     }
 
@@ -467,6 +478,7 @@ function CitiesTab({ cities, onDelete, onStatusToggle, onEdit }: { cities: City[
                 <thead>
                     <tr className="border-b border-tride-border text-left text-tride-text-muted text-sm bg-tride-hover">
                         <th className="px-6 py-4 font-medium">City</th>
+                        <th className="px-6 py-4 font-medium">State</th>
                         <th className="px-6 py-4 font-medium">Country</th>
                         <th className="px-6 py-4 font-medium">Zones</th>
                         <th className="px-6 py-4 font-medium">Currency</th>
@@ -483,9 +495,10 @@ function CitiesTab({ cities, onDelete, onStatusToggle, onEdit }: { cities: City[
                                     <div className="w-8 h-8 bg-blue-500/20 rounded-lg flex items-center justify-center text-blue-400">
                                         <Building size={16} />
                                     </div>
-                                    <span className="font-semibold text-tride-text">{city.name}</span>
+                                    <span className="font-semibold text-tride-text">{city.name}{city.state ? `, ${city.state}` : ""}</span>
                                 </div>
                             </td>
+                            <td className="px-6 py-4 text-tride-text-muted">{city.state || city.state_code || '-'}</td>
                             <td className="px-6 py-4 text-tride-text-muted">{city.country}</td>
                             <td className="px-6 py-4 text-tride-text-muted">{city.service_zones_count || 0}</td>
                             <td className="px-6 py-4 text-tride-text-muted">{city.currency || '-'}</td>
@@ -683,32 +696,78 @@ function ServiceZonesTab({ zones, cities, onDelete, onStatusToggle, onEdit, onAd
                     <div className="space-y-3 max-h-[500px] overflow-y-auto">
                         {filteredZones.map((zone) => (
                             <div key={zone.id} className="bg-tride-card border border-tride-border p-4 rounded-xl hover:bg-tride-hover transition-colors shadow-sm">
-                                <div className="flex items-center justify-between mb-2">
-                                    <div className="font-medium text-tride-text">{zone.name}</div>
-                                    <span className="px-2 py-1 rounded bg-blue-500/20 text-blue-400 text-xs font-bold">
-                                        {zone.price_multiplier}x
+                                <div className="flex items-start justify-between mb-2">
+                                    <div>
+                                        <div className="font-medium text-tride-text">{zone.name}</div>
+                                        <div className="text-xs text-tride-text-muted">{zone.city?.name || 'Unknown City'}</div>
+                                    </div>
+                                    <span className={`px-2 py-1 rounded text-xs font-bold ${
+                                        zone.status === 'active' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
+                                    }`}>
+                                        {zone.status}
                                     </span>
                                 </div>
-                                <div className="flex items-center justify-between">
-                                    <div className="text-xs text-tride-text-muted">{zone.city?.name || 'Unknown City'}</div>
-                                    <div className="flex gap-1">
-                                        <button 
-                                            onClick={() => onStatusToggle(zone)}
-                                            className={`px-2 py-0.5 rounded text-xs ${
-                                                zone.status === 'active' 
-                                                    ? 'bg-green-500/20 text-green-400' 
-                                                    : 'bg-red-500/20 text-red-400'
-                                            }`}
-                                        >
-                                            {zone.status}
-                                        </button>
-                                        <IconButton tooltip="Edit" onClick={() => onEdit(zone)}>
-                                            <Edit size={12} />
-                                        </IconButton>
-                                        <IconButton tooltip="Delete" variant="danger" onClick={() => onDelete(zone)}>
-                                            <Trash2 size={12} />
-                                        </IconButton>
+
+                                <div className="mt-3 space-y-1 text-xs">
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Base Fare</span>
+                                        <span className="font-bold text-tride-text">{zone.city?.currency || 'USD'} {Number(zone.base_fare || 0).toFixed(2)}</span>
                                     </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Per Mile</span>
+                                        <span className="font-bold text-tride-text">{zone.city?.currency || 'USD'} {Number(zone.per_mile || 0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Per KM</span>
+                                        <span className="font-bold text-tride-text">{zone.city?.currency || 'USD'} {Number(zone.per_km || 0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Per Minute</span>
+                                        <span className="font-bold text-tride-text">{zone.city?.currency || 'USD'} {Number(zone.per_minute || 0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Minimum Fare</span>
+                                        <span className="font-bold text-tride-text">{zone.city?.currency || 'USD'} {Number(zone.min_fare || 0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Price Multiplier</span>
+                                        <span className="font-bold text-tride-text">{Number(zone.price_multiplier || 1).toFixed(2)}x</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Surge</span>
+                                        <span className="font-bold text-tride-text">{Number(zone.surge_multiplier || 1).toFixed(2)}x</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Zone Radius</span>
+                                        <span className="font-bold text-tride-text">{zone.radius_meters || 0}m</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Dispatch Radius</span>
+                                        <span className="font-bold text-tride-text">{zone.dispatch_radius_meters || 0}m</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-tride-text-muted">Demand</span>
+                                        <span className="font-bold text-tride-text capitalize">{zone.demand_level || 'normal'}</span>
+                                    </div>
+                                </div>
+
+                                {Array.isArray(zone.services) && zone.services.length > 0 && (
+                                    <div className="mt-3 flex flex-wrap gap-1">
+                                        {zone.services.map((service: string, index: number) => (
+                                            <span key={index} className="px-2 py-1 rounded bg-tride-yellow/10 text-tride-yellow text-[10px] font-bold border border-tride-yellow/20">
+                                                {service}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+
+                                <div className="flex gap-1 mt-4 justify-end">
+                                    <IconButton tooltip="Edit" onClick={() => onEdit(zone)}>
+                                        <Edit size={12} />
+                                    </IconButton>
+                                    <IconButton tooltip="Delete" variant="danger" onClick={() => onDelete(zone)}>
+                                        <Trash2 size={12} />
+                                    </IconButton>
                                 </div>
                             </div>
                         ))}

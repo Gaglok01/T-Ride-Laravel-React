@@ -25,6 +25,7 @@ class User extends Authenticatable
         'name',
         'email',
         'password',
+        'must_change_password',
         'phone_number',
         'whatsapp_number',
         'photo',
@@ -60,6 +61,7 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'must_change_password' => 'boolean',
             'two_factor_confirmed_at' => 'datetime',
             'lat' => 'float',
             'lng' => 'float',
@@ -68,7 +70,11 @@ class User extends Authenticatable
 
     public function driver()
     {
-        return $this->belongsTo(Driver::class, 'driver_id');
+        return $this->belongsTo(
+            Driver::class,
+            'driver_id',
+            'driver_id'
+        );
     }
 
     public function deliveryOrders()

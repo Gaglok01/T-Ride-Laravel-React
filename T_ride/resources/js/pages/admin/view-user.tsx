@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { AdminLayout } from "@/layouts/admin-layout"
-import { ArrowLeft, User, Phone, Mail, Calendar, DollarSign, Star, MapPin, Shield } from "lucide-react"
+import { ArrowLeft, User, Phone, Mail, Calendar, DollarSign, Star, MapPin, Shield , KeyRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Link, usePage } from "@inertiajs/react"
 import axios from "@/lib/axios"
@@ -23,6 +23,11 @@ interface UserData {
 export default function ViewUser({ id }: { id: number }) {
     const [user, setUser] = useState<UserData | null>(null)
     const [loading, setLoading] = useState(true)
+    const [showPasswordReset, setShowPasswordReset] = useState(false)
+    const [temporaryPassword, setTemporaryPassword] = useState("")
+    const [confirmTemporaryPassword, setConfirmTemporaryPassword] = useState("")
+    const [resettingPassword, setResettingPassword] = useState(false)
+
 
     useEffect(() => {
         const fetchUser = async () => {
@@ -39,6 +44,52 @@ export default function ViewUser({ id }: { id: number }) {
         }
         fetchUser()
     }, [id])
+
+    const handleTemporaryPasswordReset = async () => {
+        if (!user) return
+
+        if (temporaryPassword.length < 8) {
+            alert("Temporary password must be at least 8 characters.")
+            return
+        }
+
+        if (temporaryPassword !== confirmTemporaryPassword) {
+            alert("Passwords do not match.")
+            return
+        }
+
+        try {
+            setResettingPassword(true)
+
+            const res = await axios.post(
+                `/admin/users/${user.id}/temporary-password`,
+                {
+                    password: temporaryPassword,
+                    password_confirmation: confirmTemporaryPassword,
+                }
+            )
+
+            if (res.data.status || res.data.success) {
+                alert(
+                    res.data.message ||
+                    "Temporary password set successfully. The account must create a new password at next login."
+                )
+                setTemporaryPassword("")
+                setConfirmTemporaryPassword("")
+                setShowPasswordReset(false)
+            } else {
+                alert(res.data.message || "Failed to reset password.")
+            }
+        } catch (error: any) {
+            console.error("Password reset failed:", error)
+            alert(
+                error?.response?.data?.message ||
+                "Failed to reset password."
+            )
+        } finally {
+            setResettingPassword(false)
+        }
+    }
 
     if (loading) {
         return (
@@ -73,6 +124,82 @@ export default function ViewUser({ id }: { id: number }) {
                 </div>
             }
         >
+            <div className="mb-6 bg-tride-card border border-tride-border rounded-2xl p-5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                        <div className="flex items-center gap-2">
+                            <KeyRound size={18} className="text-tride-yellow" />
+                            <h3 className="font-bold text-tride-text">
+                                Administrative Password Reset
+                            </h3>
+                        </div>
+                        <p className="text-sm text-tride-text-muted mt-1">
+                            Set a temporary password. Existing sessions will be invalidated and a new password will be required at the next login.
+                        </p>
+                    </div>
+
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setShowPasswordReset(prev => !prev)}
+                    >
+                        <KeyRound size={15} className="mr-2" />
+                        {showPasswordReset ? "Cancel Reset" : "Reset Password"}
+                    </Button>
+                </div>
+
+                {showPasswordReset && (
+                    <div className="mt-5 pt-5 border-t border-tride-border">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-xs font-semibold text-tride-text-muted mb-2">
+                                    Temporary Password
+                                </label>
+                                <input
+                                    type="password"
+                                    autoComplete="new-password"
+                                    value={temporaryPassword}
+                                    onChange={(e) => setTemporaryPassword(e.target.value)}
+                                    className="w-full px-4 py-3 rounded-xl bg-tride-hover border border-tride-border text-tride-text outline-none focus:border-tride-yellow"
+                                    placeholder="Minimum 8 characters"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-semibold text-tride-text-muted mb-2">
+                                    Confirm Temporary Password
+                                </label>
+                                <input
+                                    type="password"
+                                    autoComplete="new-password"
+                                    value={confirmTemporaryPassword}
+                                    onChange={(e) => setConfirmTemporaryPassword(e.target.value)}
+                                    className="w-full px-4 py-3 rounded-xl bg-tride-hover border border-tride-border text-tride-text outline-none focus:border-tride-yellow"
+                                    placeholder="Re-enter temporary password"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="mt-4 flex items-center justify-end">
+                            <Button
+                                type="button"
+                                disabled={
+                                    resettingPassword ||
+                                    temporaryPassword.length < 8 ||
+                                    temporaryPassword !== confirmTemporaryPassword
+                                }
+                                onClick={handleTemporaryPasswordReset}
+                            >
+                                <KeyRound size={15} className="mr-2" />
+                                {resettingPassword
+                                    ? "Resetting..."
+                                    : "Set Temporary Password"}
+                            </Button>
+                        </div>
+                    </div>
+                )}
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Profile Card */}
                 <div className="bg-tride-card border border-tride-border rounded-3xl p-6 lg:col-span-1 h-fit">

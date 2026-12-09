@@ -13,6 +13,7 @@ export interface VerifyOtpRequest {
 export interface AuthResponse {
     success: boolean;
     message: string;
+    must_change_password?: boolean;
     data?: {
         token?: string;
         user?: {

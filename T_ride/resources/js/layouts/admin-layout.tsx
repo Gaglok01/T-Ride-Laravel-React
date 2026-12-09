@@ -3,6 +3,7 @@ import { Sidebar } from "../components/ui/sidebar"
 import { Bell, Menu } from "lucide-react"
 import { router } from "@inertiajs/react"
 import authService from "@/services/authService"
+import axiosInstance from "@/lib/axios"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { initializeTheme } from "@/hooks/use-appearance"
 
@@ -22,20 +23,72 @@ export function AdminLayout({ children, title, description, actions }: AdminLayo
   const [user, setUser] = useState<{ name: string } | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [permissions, setPermissions] = useState<string[]>([])
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false)
+  const [isRentalAdmin, setIsRentalAdmin] = useState(false)
 
-  // Check authentication on mount
+  // RBAC V2-B: verify the Passport token with Laravel.
   useEffect(() => {
-    if (!authService.isAuthenticated()) {
-      // User is not logged in, redirect to login
-      router.visit("/admin/login")
-      return
+    let active = true
+
+    const verifyIdentity = async () => {
+      if (!authService.isAuthenticated()) {
+        router.visit("/admin/login")
+        return
+      }
+
+      try {
+        const response = await axiosInstance.get<{
+          id: number
+          name: string
+          roles: string[]
+          permissions: string[]
+          is_super_admin: boolean
+        }>("/admin/me")
+
+        if (!active) return
+
+        const identity = response.data
+        const roles = identity.roles || []
+
+        const internalRoles = [
+          "admin",
+          "super_admin",
+          "operations_manager",
+          "dispatcher",
+          "finance",
+          "finance_manager",
+          "support_agent",
+          "trust_safety",
+          "vendor_manager",
+          "marketing_manager",
+          "read_only_auditor",
+        ]
+
+        if (!roles.some((role) => internalRoles.includes(role))) {
+          router.visit(roles.includes("vendor") ? "/vendor" : "/")
+          return
+        }
+
+        setUser({ name: identity.name })
+        setPermissions(identity.permissions || [])
+        setIsSuperAdmin(identity.is_super_admin === true)
+        setIsRentalAdmin(
+          roles.includes("admin") || roles.includes("super_admin")
+        )
+        setIsLoading(false)
+      } catch {
+        if (active) {
+          router.visit("/admin/login")
+        }
+      }
     }
-    
-    const currentUser = authService.getUser()
-    if (currentUser) {
-      setUser(currentUser)
+
+    void verifyIdentity()
+
+    return () => {
+      active = false
     }
-    setIsLoading(false)
   }, [])
 
   // Show loading state while checking auth
@@ -78,6 +131,9 @@ export function AdminLayout({ children, title, description, actions }: AdminLayo
         onLogout={handleLogout} 
         isOpen={sidebarOpen} 
         onClose={() => setSidebarOpen(false)} 
+      permissions={permissions}
+        isSuperAdmin={isSuperAdmin}
+        isRentalAdmin={isRentalAdmin}
       />
 
       <main className="flex-1 p-4 md:p-8 overflow-auto w-full transition-all duration-300">

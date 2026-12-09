@@ -46,7 +46,7 @@ export default function RidePoolingPage() {
             <AdminLayout title="Ride Pooling" description="Loading metrics...">
                 <div className="flex flex-col items-center justify-center h-64 gap-4">
                     <Loader2 size={40} className="text-tride-yellow animate-spin" />
-                    <p className="text-tride-text-muted animate-pulse">Syncing matching engine data...</p>
+                    <p className="text-tride-text-muted animate-pulse">Loading pooling dashboard...</p>
                 </div>
             </AdminLayout>
         )
@@ -54,13 +54,54 @@ export default function RidePoolingPage() {
 
     const { stats, pools, settings } = data || { stats: {}, pools: [], settings: {} }
 
+    const displayMetric = (
+        value: number | string | null | undefined,
+        suffix = "",
+        prefix = ""
+    ) => {
+        if (value === null || value === undefined || value === "") {
+            return "N/A"
+        }
+        return `${prefix}${value}${suffix}`
+    }
+
     const statCards = [
-        { label: "Active Pools", value: stats.active_pools, trend: "+3", trendUp: true, icon: <Users2 size={20} className="text-blue-500" />, iconBg: "bg-blue-500/10" },
-        { label: "Match Rate", value: stats.match_rate + "%", trend: "+5%", trendUp: true, icon: <PieChart size={20} className="text-indigo-500" />, iconBg: "bg-indigo-500/10" },
-        { label: "Rider Savings", value: "$" + stats.rider_savings, trend: "+18%", trendUp: true, icon: <DollarSign size={20} className="text-green-500" />, iconBg: "bg-green-500/10" },
-        { label: "Avg Overlap", value: stats.avg_overlap + "%", trend: "+2%", trendUp: true, icon: <MapPin size={20} className="text-purple-500" />, iconBg: "bg-purple-500/10" },
-        { label: "Avg Detour", value: stats.avg_detour + " km", trend: "-0.3", trendUp: true, icon: <Navigation size={20} className="text-orange-500" />, iconBg: "bg-orange-500/10" },
-        { label: "Wait Match", value: stats.wait_match + " min", trend: "-0.8", trendUp: true, icon: <Clock size={20} className="text-cyan-500" />, iconBg: "bg-cyan-500/10" },
+        {
+            label: "Active Pools",
+            value: displayMetric(stats.active_pools),
+            icon: <Users2 size={20} className="text-blue-500" />,
+            iconBg: "bg-blue-500/10"
+        },
+        {
+            label: "Match Rate",
+            value: displayMetric(stats.match_rate, "%"),
+            icon: <PieChart size={20} className="text-indigo-500" />,
+            iconBg: "bg-indigo-500/10"
+        },
+        {
+            label: "Rider Savings",
+            value: displayMetric(stats.rider_savings, "", "$"),
+            icon: <DollarSign size={20} className="text-green-500" />,
+            iconBg: "bg-green-500/10"
+        },
+        {
+            label: "Avg Overlap",
+            value: displayMetric(stats.avg_overlap, "%"),
+            icon: <MapPin size={20} className="text-purple-500" />,
+            iconBg: "bg-purple-500/10"
+        },
+        {
+            label: "Avg Detour",
+            value: displayMetric(stats.avg_detour, " km"),
+            icon: <Navigation size={20} className="text-orange-500" />,
+            iconBg: "bg-orange-500/10"
+        },
+        {
+            label: "Wait Match",
+            value: displayMetric(stats.wait_match, " min"),
+            icon: <Clock size={20} className="text-cyan-500" />,
+            iconBg: "bg-cyan-500/10"
+        }
     ]
 
     return (
@@ -82,12 +123,7 @@ export default function RidePoolingPage() {
                             <div className={`w-10 h-10 ${stat.iconBg} rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform`}>
                                 {stat.icon}
                             </div>
-                            <span className={`text-[10px] font-bold px-2 py-1 rounded-lg flex items-center gap-1 ${
-                                stat.trendUp ? "bg-green-500/10 text-green-500" : "bg-red-500/10 text-red-500"
-                            }`}>
-                                {stat.trendUp ? <ArrowUpRight size={10} /> : <ArrowDownRight size={10} />}
-                                {stat.trend}
-                            </span>
+
                         </div>
                         <div>
                             <p className="text-[11px] text-tride-text-muted font-medium mb-1 uppercase tracking-wider">{stat.label}</p>
@@ -262,7 +298,7 @@ export default function RidePoolingPage() {
                                         { label: "Pool Bonus (2 riders)", value: "+" + settings.bonus_2_riders + "% of base fare" },
                                         { label: "Pool Bonus (3 riders)", value: "+" + settings.bonus_3_riders + "% of base fare" },
                                         { label: "Detour Compensation", value: "$" + settings.detour_compensation_km + "/km extra" },
-                                        { label: "Wait Time Pay", value: settings.wait_time_pay_type.charAt(0).toUpperCase() + settings.wait_time_pay_type.slice(1) },
+                                        { label: "Wait Time Pay", value: (settings.wait_time_pay_type || "N/A").charAt(0).toUpperCase() + (settings.wait_time_pay_type || "N/A").slice(1) },
                                     ].map((item, i) => (
                                         <div key={i} className="flex items-center justify-between p-4 bg-tride-hover rounded-xl border border-tride-border">
                                             <span className="text-sm font-medium text-tride-text">{item.label}</span>

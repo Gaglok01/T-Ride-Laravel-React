@@ -75,14 +75,88 @@ interface Transaction {
 }
 
 interface DriverPayout {
-    id: string;
-    driver: { name: string; id: string; avatar?: string };
-    earnings: number;
-    commission: number;
-    deductions: number;
-    net_payout: number;
-    period: string;
+    id: number | string;
+    reference?: string;
+
+    driver: {
+        user_id?: number | string | null;
+        name: string;
+        email?: string | null;
+        phone?: string | null;
+    };
+
+    wallet_account_id?: number | string | null;
+
+    gross_amount: string | number;
+    payout_fee: string | number;
+    net_amount: string | number;
+    currency?: string;
+
+    payout_method: string;
+    payment_method?: string | null;
     status: string;
+
+    is_legacy?: boolean;
+    requires_attention?: boolean;
+    operational_state?: string;
+    available_actions?: string[];
+
+    stripe_account_id?: string | null;
+    stripe_transfer_id?: string | null;
+    stripe_payout_id?: string | null;
+
+    failure_code?: string | null;
+    failure_message?: string | null;
+    failure_reason?: string | null;
+    admin_notes?: string | null;
+
+    requested_at?: string | null;
+    reserved_at?: string | null;
+    processing_at?: string | null;
+    processed_at?: string | null;
+    paid_at?: string | null;
+    released_at?: string | null;
+
+    created_at?: string | null;
+    updated_at?: string | null;
+}
+
+interface CashoutStats {
+    total_cashouts: number;
+
+    counts: {
+        pending: number;
+        processing: number;
+        paid: number;
+        failed: number;
+        released: number;
+        legacy: number;
+        requires_attention: number;
+    };
+
+    paid_totals: {
+        gross: string | number;
+        fees: string | number;
+        net: string | number;
+    };
+}
+
+interface CashoutSettings {
+    standard_enabled: boolean;
+    instant_enabled: boolean;
+
+    minimum_cashout: string | number;
+    maximum_cashout: string | number | null;
+
+    standard_fee_percent: string | number;
+    standard_fee_fixed: string | number;
+
+    instant_fee_percent: string | number;
+    instant_fee_fixed: string | number;
+    instant_fee_minimum: string | number;
+    instant_fee_maximum: string | number | null;
+
+    updated_at?: string | null;
 }
 
 interface VendorSettlement {
@@ -164,6 +238,13 @@ export default function FinanceDashboard() {
     const [walletStats, setWalletStats] = useState<WalletStats | null>(null);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [driverPayouts, setDriverPayouts] = useState<DriverPayout[]>([]);
+    const [cashoutStats, setCashoutStats] = useState<CashoutStats | null>(null);
+    const [cashoutSettings, setCashoutSettings] = useState<CashoutSettings | null>(null);
+    const [payoutSearch, setPayoutSearch] = useState("");
+    const [payoutStatus, setPayoutStatus] = useState("all");
+    const [payoutMethod, setPayoutMethod] = useState("all");
+    const [payoutLoading, setPayoutLoading] = useState(false);
+    const [payoutActionId, setPayoutActionId] = useState<number | string | null>(null);
     const [vendorSettlements, setVendorSettlements] = useState<VendorSettlement[]>([]);
     const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
     const [trendData, setTrendData] = useState<any[]>([]);
@@ -261,18 +342,102 @@ export default function FinanceDashboard() {
         }
     }, [searchQuery, statusFilter, txPage]);
 
-    // Fetch driver payouts
+    // Fetch driver payouts / cashouts
     const fetchDriverPayouts = useCallback(async () => {
+        setPayoutLoading(true);
+
         try {
             const res = await api.get('/driver-payouts', {
-                params: { page: payoutPage, per_page: 15 }
+                params: {
+                    search: payoutSearch || undefined,
+                    status: payoutStatus !== 'all' ? payoutStatus : undefined,
+                    payout_method: payoutMethod !== 'all' ? payoutMethod : undefined,
+                    page: payoutPage,
+                    per_page: 15,
+                }
             });
-            setDriverPayouts(res.data.data);
-            setPayoutLastPage(res.data.last_page);
+
+            const payload = res.data?.data ?? res.data ?? [];
+            const rows = Array.isArray(payload)
+                ? payload
+                : Array.isArray(payload.data)
+                    ? payload.data
+                    : [];
+
+            setDriverPayouts(rows);
+
+            setPayoutLastPage(
+                Number(
+                    res.data?.last_page ??
+                    res.data?.meta?.last_page ??
+                    payload?.last_page ??
+                    1
+                )
+            );
         } catch (e) {
             console.error('Error fetching driver payouts:', e);
+            setDriverPayouts([]);
+            setPayoutLastPage(1);
+        } finally {
+            setPayoutLoading(false);
         }
-    }, [payoutPage]);
+    }, [payoutSearch, payoutStatus, payoutMethod, payoutPage]);
+
+    const fetchCashoutStats = useCallback(async () => {
+        try {
+            const res = await api.get('/cashout-stats');
+            setCashoutStats(res.data?.data ?? res.data);
+        } catch (e) {
+            console.error('Error fetching cashout stats:', e);
+        }
+    }, []);
+
+    const fetchCashoutSettings = useCallback(async () => {
+        try {
+            const res = await api.get('/cashout-settings');
+            setCashoutSettings(res.data?.data ?? res.data);
+        } catch (e) {
+            console.error('Error fetching cashout settings:', e);
+        }
+    }, []);
+
+    const retryDriverCashout = useCallback(async (payoutId: number | string) => {
+        setPayoutActionId(payoutId);
+
+        try {
+            await api.post(`/driver-payouts/${payoutId}/retry`);
+            await Promise.all([
+                fetchDriverPayouts(),
+                fetchCashoutStats(),
+            ]);
+        } catch (e) {
+            console.error('Error retrying driver cashout:', e);
+        } finally {
+            setPayoutActionId(null);
+        }
+    }, [fetchDriverPayouts, fetchCashoutStats]);
+
+    const releaseDriverCashout = useCallback(async (
+        payoutId: number | string,
+        reason: string
+    ) => {
+        setPayoutActionId(payoutId);
+
+        try {
+            await api.post(`/driver-payouts/${payoutId}/release`, {
+                reason,
+            });
+
+            await Promise.all([
+                fetchDriverPayouts(),
+                fetchCashoutStats(),
+            ]);
+        } catch (e) {
+            console.error('Error releasing driver cashout:', e);
+        } finally {
+            setPayoutActionId(null);
+        }
+    }, [fetchDriverPayouts, fetchCashoutStats]);
 
     // Fetch vendor settlements
     const fetchVendorSettlements = useCallback(async () => {
@@ -324,13 +489,15 @@ export default function FinanceDashboard() {
             fetchTransactions();
         } else if (activeTab === 'Driver Payouts') {
             fetchDriverPayouts();
+            fetchCashoutStats();
+            fetchCashoutSettings();
         } else if (activeTab === 'Vendor Settlements') {
             fetchVendorSettlements();
         } else if (activeTab === 'User Wallets') {
             fetchWalletStats();
             fetchWalletTransactions();
         }
-    }, [activeTab, fetchOverviewData, fetchTransactions, fetchDriverPayouts, fetchVendorSettlements, fetchWalletStats, fetchWalletTransactions]);
+    }, [activeTab, fetchOverviewData, fetchTransactions, fetchDriverPayouts, fetchCashoutStats, fetchCashoutSettings, fetchVendorSettlements, fetchWalletStats, fetchWalletTransactions]);
 
     const formatCurrency = (amount: number) => {
         return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
@@ -907,71 +1074,505 @@ export default function FinanceDashboard() {
                 )}
                 
                 {activeTab === "Driver Payouts" && (
-                    <div className="bg-tride-card border border-tride-border rounded-3xl p-6">
-                        <div className="flex justify-between items-center mb-6">
-                            <h3 className="text-lg font-semibold text-tride-text">Driver Payouts</h3>
-                            <div className="flex gap-2">
-                                <Button variant="secondary"><RefreshCcw size={16} /> Recalculate All</Button>
-                                <Button className="bg-blue-600 hover:bg-blue-700 text-white"><Check size={16} /> Process All Pending</Button>
-                            </div>
-                        </div>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-sm">
-                                <thead>
-                                    <tr className="text-tride-text-muted border-b border-tride-border bg-tride-hover/50">
-                                        <th className="px-4 py-3 text-left">Driver</th>
-                                        <th className="px-4 py-3 text-left">Earnings</th>
-                                        <th className="px-4 py-3 text-left">Commission</th>
-                                        <th className="px-4 py-3 text-left">Deductions</th>
-                                        <th className="px-4 py-3 text-left">Net Payout</th>
-                                        <th className="px-4 py-3 text-left">Period</th>
-                                        <th className="px-4 py-3 text-left">Status</th>
-                                        <th className="px-4 py-3 text-right">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {driverPayouts.length > 0 ? driverPayouts.map((p) => (
-                                        <tr key={p.id} className="border-b border-tride-border/50 hover:bg-tride-hover/30 transition-colors">
-                                            <td className="px-4 py-4">
-                                                <div className="flex items-center gap-3">
-                                                    <Avatar className="h-8 w-8 bg-tride-hover">
-                                                        <AvatarFallback>{p.driver.name.charAt(0)}</AvatarFallback>
-                                                    </Avatar>
-                                                    <div>
-                                                        <div className="font-medium text-tride-text">{p.driver.name}</div>
-                                                        <div className="text-xs text-tride-text-muted">{p.driver.id}</div>
-                                                    </div>
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-4 text-tride-text">{formatCurrency(p.earnings)}</td>
-                                            <td className="px-4 py-4 text-tride-text-muted">{formatCurrency(p.commission)}</td>
-                                            <td className="px-4 py-4 text-tride-text-muted">{formatCurrency(p.deductions)}</td>
-                                            <td className="px-4 py-4 font-bold text-emerald-500">{formatCurrency(p.net_payout)}</td>
-                                            <td className="px-4 py-4 text-tride-text-muted">{p.period}</td>
-                                            <td className="px-4 py-4"><StatusBadge status={p.status} /></td>
-                                            <td className="px-4 py-4 text-right">
-                                                <div className="flex justify-end gap-2">
-                                                    {p.status === 'Pending' && <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white h-8 text-xs">Process</Button>}
-                                                    {p.status === 'Completed' && <Button size="sm" variant="ghost" className="h-8 text-xs">View</Button>}
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    )) : (
-                                        <tr><td colSpan={8} className="px-4 py-12 text-center text-tride-text-muted">No driver payouts found</td></tr>
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
-                        {/* Pagination */}
-                        {payoutLastPage > 1 && (
-                            <div className="flex justify-between items-center mt-4 pt-4 border-t border-tride-border">
-                                <span className="text-sm text-tride-text-muted">Page {payoutPage} of {payoutLastPage}</span>
-                                <div className="flex gap-2">
-                                    <Button variant="secondary" size="sm" disabled={payoutPage <= 1} onClick={() => setPayoutPage(p => p - 1)}>Previous</Button>
-                                    <Button variant="secondary" size="sm" disabled={payoutPage >= payoutLastPage} onClick={() => setPayoutPage(p => p + 1)}>Next</Button>
+                    <div className="space-y-4">
+
+                        {/* Cashout operational summary */}
+                        {cashoutStats && (
+                            <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Total</div>
+                                    <div className="text-xl font-bold text-tride-text mt-1">
+                                        {cashoutStats.total_cashouts}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Pending</div>
+                                    <div className="text-xl font-bold text-tride-text mt-1">
+                                        {cashoutStats.counts.pending}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Processing</div>
+                                    <div className="text-xl font-bold text-tride-text mt-1">
+                                        {cashoutStats.counts.processing}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Paid</div>
+                                    <div className="text-xl font-bold text-emerald-500 mt-1">
+                                        {cashoutStats.counts.paid}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Failed</div>
+                                    <div className="text-xl font-bold text-red-500 mt-1">
+                                        {cashoutStats.counts.failed}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Legacy</div>
+                                    <div className="text-xl font-bold text-orange-500 mt-1">
+                                        {cashoutStats.counts.legacy}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">Attention</div>
+                                    <div className="text-xl font-bold text-orange-500 mt-1">
+                                        {cashoutStats.counts.requires_attention}
+                                    </div>
                                 </div>
                             </div>
                         )}
+
+                        {/* Financial totals */}
+                        {cashoutStats && (
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">
+                                        Paid Gross
+                                    </div>
+                                    <div className="text-lg font-bold text-tride-text mt-1">
+                                        {formatCurrency(Number(cashoutStats.paid_totals.gross))}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">
+                                        T-Ride Cashout Fees
+                                    </div>
+                                    <div className="text-lg font-bold text-tride-text mt-1">
+                                        {formatCurrency(Number(cashoutStats.paid_totals.fees))}
+                                    </div>
+                                </div>
+
+                                <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                    <div className="text-xs text-tride-text-muted">
+                                        Paid Net
+                                    </div>
+                                    <div className="text-lg font-bold text-emerald-500 mt-1">
+                                        {formatCurrency(Number(cashoutStats.paid_totals.net))}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Current cashout policy */}
+                        {cashoutSettings && (
+                            <div className="bg-tride-card border border-tride-border rounded-2xl p-4">
+                                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+                                    <span className="font-semibold text-tride-text">
+                                        Cashout Policy
+                                    </span>
+
+                                    <span className="text-tride-text-muted">
+                                        Standard:
+                                        <span className={
+                                            cashoutSettings.standard_enabled
+                                                ? "text-emerald-500 ml-1"
+                                                : "text-red-500 ml-1"
+                                        }>
+                                            {cashoutSettings.standard_enabled ? "Enabled" : "Disabled"}
+                                        </span>
+                                    </span>
+
+                                    <span className="text-tride-text-muted">
+                                        Instant:
+                                        <span className={
+                                            cashoutSettings.instant_enabled
+                                                ? "text-emerald-500 ml-1"
+                                                : "text-red-500 ml-1"
+                                        }>
+                                            {cashoutSettings.instant_enabled ? "Enabled" : "Disabled"}
+                                        </span>
+                                    </span>
+
+                                    <span className="text-tride-text-muted">
+                                        Minimum:
+                                        <span className="text-tride-text ml-1">
+                                            {formatCurrency(Number(cashoutSettings.minimum_cashout))}
+                                        </span>
+                                    </span>
+
+                                    <span className="text-tride-text-muted">
+                                        Standard fee:
+                                        <span className="text-tride-text ml-1">
+                                            {Number(cashoutSettings.standard_fee_percent)}%
+                                            {" + "}
+                                            {formatCurrency(Number(cashoutSettings.standard_fee_fixed))}
+                                        </span>
+                                    </span>
+
+                                    <span className="text-tride-text-muted">
+                                        Instant fee:
+                                        <span className="text-tride-text ml-1">
+                                            {Number(cashoutSettings.instant_fee_percent)}%
+                                            {" + "}
+                                            {formatCurrency(Number(cashoutSettings.instant_fee_fixed))}
+                                        </span>
+                                    </span>
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="bg-tride-card border border-tride-border rounded-3xl p-6">
+                            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-6">
+                                <div>
+                                    <h3 className="text-lg font-semibold text-tride-text">
+                                        Driver Cashouts
+                                    </h3>
+                                    <p className="text-sm text-tride-text-muted mt-1">
+                                        Authoritative withdrawal requests and Stripe payout evidence
+                                    </p>
+                                </div>
+
+                                <div className="flex flex-wrap gap-2">
+                                    <Input
+                                        value={payoutSearch}
+                                        onChange={(e) => {
+                                            setPayoutSearch(e.target.value);
+                                            setPayoutPage(1);
+                                        }}
+                                        placeholder="Search driver or Stripe ID"
+                                        className="w-64"
+                                    />
+
+                                    <select
+                                        value={payoutStatus}
+                                        onChange={(e) => {
+                                            setPayoutStatus(e.target.value);
+                                            setPayoutPage(1);
+                                        }}
+                                        className="h-10 rounded-md border border-tride-border bg-tride-card px-3 text-sm text-tride-text"
+                                    >
+                                        <option value="all">All statuses</option>
+                                        <option value="pending">Pending</option>
+                                        <option value="processing">Processing</option>
+                                        <option value="paid">Paid</option>
+                                        <option value="failed">Failed</option>
+                                        <option value="released">Released</option>
+                                    </select>
+
+                                    <select
+                                        value={payoutMethod}
+                                        onChange={(e) => {
+                                            setPayoutMethod(e.target.value);
+                                            setPayoutPage(1);
+                                        }}
+                                        className="h-10 rounded-md border border-tride-border bg-tride-card px-3 text-sm text-tride-text"
+                                    >
+                                        <option value="all">All methods</option>
+                                        <option value="standard">Standard</option>
+                                        <option value="instant">Instant</option>
+                                    </select>
+
+                                    <Button
+                                        variant="secondary"
+                                        disabled={payoutLoading}
+                                        onClick={() => {
+                                            fetchDriverPayouts();
+                                            fetchCashoutStats();
+                                            fetchCashoutSettings();
+                                        }}
+                                    >
+                                        {payoutLoading ? (
+                                            <Loader2 size={16} className="animate-spin" />
+                                        ) : (
+                                            <RefreshCcw size={16} />
+                                        )}
+                                        Refresh
+                                    </Button>
+                                </div>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-sm">
+                                    <thead>
+                                        <tr className="text-tride-text-muted border-b border-tride-border bg-tride-hover/50">
+                                            <th className="px-4 py-3 text-left">Cashout</th>
+                                            <th className="px-4 py-3 text-left">Driver</th>
+                                            <th className="px-4 py-3 text-right">Gross</th>
+                                            <th className="px-4 py-3 text-right">Fee</th>
+                                            <th className="px-4 py-3 text-right">Net</th>
+                                            <th className="px-4 py-3 text-left">Method</th>
+                                            <th className="px-4 py-3 text-left">Status</th>
+                                            <th className="px-4 py-3 text-left">Stripe</th>
+                                            <th className="px-4 py-3 text-left">Requested</th>
+                                            <th className="px-4 py-3 text-right">Actions</th>
+                                        </tr>
+                                    </thead>
+
+                                    <tbody>
+                                        {payoutLoading && driverPayouts.length === 0 ? (
+                                            <tr>
+                                                <td
+                                                    colSpan={10}
+                                                    className="px-4 py-12 text-center text-tride-text-muted"
+                                                >
+                                                    <Loader2
+                                                        size={22}
+                                                        className="animate-spin mx-auto mb-2"
+                                                    />
+                                                    Loading cashouts...
+                                                </td>
+                                            </tr>
+                                        ) : driverPayouts.length > 0 ? (
+                                            driverPayouts.map((p) => {
+                                                const actions = p.available_actions ?? [];
+                                                const canRetry = actions.includes('retry');
+                                                const canRelease = actions.includes('release');
+                                                const busy = payoutActionId === p.id;
+
+                                                return (
+                                                    <tr
+                                                        key={p.id}
+                                                        className="border-b border-tride-border/50 hover:bg-tride-hover/30 transition-colors"
+                                                    >
+                                                        <td className="px-4 py-4">
+                                                            <div className="font-mono text-xs font-semibold text-tride-text">
+                                                                {p.reference ?? `WD-${p.id}`}
+                                                            </div>
+
+                                                            {p.is_legacy && (
+                                                                <div className="mt-1 text-[10px] uppercase font-bold text-orange-500">
+                                                                    Legacy
+                                                                </div>
+                                                            )}
+
+                                                            {p.requires_attention && (
+                                                                <div className="mt-1 text-[10px] uppercase font-bold text-red-500">
+                                                                    Attention required
+                                                                </div>
+                                                            )}
+                                                        </td>
+
+                                                        <td className="px-4 py-4">
+                                                            <div className="flex items-center gap-3">
+                                                                <Avatar className="h-8 w-8 bg-tride-hover">
+                                                                    <AvatarFallback>
+                                                                        {(p.driver.name || '?').charAt(0)}
+                                                                    </AvatarFallback>
+                                                                </Avatar>
+
+                                                                <div>
+                                                                    <div className="font-medium text-tride-text">
+                                                                        {p.driver.name}
+                                                                    </div>
+
+                                                                    <div className="text-xs text-tride-text-muted">
+                                                                        {p.driver.email ??
+                                                                            p.driver.phone ??
+                                                                            `User ${p.driver.user_id ?? '-'}`}
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        </td>
+
+                                                        <td className="px-4 py-4 text-right font-medium text-tride-text">
+                                                            {formatCurrency(Number(p.gross_amount))}
+                                                        </td>
+
+                                                        <td className="px-4 py-4 text-right text-tride-text-muted">
+                                                            {formatCurrency(Number(p.payout_fee))}
+                                                        </td>
+
+                                                        <td className="px-4 py-4 text-right font-bold text-emerald-500">
+                                                            {formatCurrency(Number(p.net_amount))}
+                                                        </td>
+
+                                                        <td className="px-4 py-4">
+                                                            <div className="capitalize text-tride-text">
+                                                                {p.payout_method}
+                                                            </div>
+
+                                                            {p.payment_method && (
+                                                                <div className="text-xs text-tride-text-muted">
+                                                                    {p.payment_method}
+                                                                </div>
+                                                            )}
+                                                        </td>
+
+                                                        <td className="px-4 py-4">
+                                                            <StatusBadge status={p.status} />
+
+                                                            {p.failure_reason && (
+                                                                <div
+                                                                    className="text-xs text-red-500 mt-2 max-w-[220px]"
+                                                                    title={p.failure_reason}
+                                                                >
+                                                                    {p.failure_reason}
+                                                                </div>
+                                                            )}
+                                                        </td>
+
+                                                        <td className="px-4 py-4">
+                                                            {p.stripe_transfer_id ? (
+                                                                <div
+                                                                    className="font-mono text-[11px] text-tride-text"
+                                                                    title={p.stripe_transfer_id}
+                                                                >
+                                                                    Transfer:
+                                                                    {' '}
+                                                                    {p.stripe_transfer_id.slice(0, 16)}
+                                                                    {p.stripe_transfer_id.length > 16 ? '…' : ''}
+                                                                </div>
+                                                            ) : (
+                                                                <div className="text-xs text-tride-text-muted">
+                                                                    No transfer
+                                                                </div>
+                                                            )}
+
+                                                            {p.stripe_payout_id && (
+                                                                <div
+                                                                    className="font-mono text-[11px] text-tride-text-muted mt-1"
+                                                                    title={p.stripe_payout_id}
+                                                                >
+                                                                    Payout:
+                                                                    {' '}
+                                                                    {p.stripe_payout_id.slice(0, 16)}
+                                                                    {p.stripe_payout_id.length > 16 ? '…' : ''}
+                                                                </div>
+                                                            )}
+                                                        </td>
+
+                                                        <td className="px-4 py-4 text-tride-text-muted whitespace-nowrap">
+                                                            {p.requested_at
+                                                                ? new Date(p.requested_at).toLocaleString()
+                                                                : '-'}
+                                                        </td>
+
+                                                        <td className="px-4 py-4 text-right">
+                                                            <div className="flex justify-end gap-2">
+                                                                {canRetry && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="secondary"
+                                                                        disabled={busy}
+                                                                        onClick={() => {
+                                                                            if (
+                                                                                window.confirm(
+                                                                                    `Retry cashout ${p.reference ?? p.id}?`
+                                                                                )
+                                                                            ) {
+                                                                                retryDriverCashout(p.id);
+                                                                            }
+                                                                        }}
+                                                                        className="h-8 text-xs"
+                                                                    >
+                                                                        {busy ? (
+                                                                            <Loader2
+                                                                                size={14}
+                                                                                className="animate-spin"
+                                                                            />
+                                                                        ) : (
+                                                                            <RefreshCcw size={14} />
+                                                                        )}
+                                                                        Retry
+                                                                    </Button>
+                                                                )}
+
+                                                                {canRelease && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="secondary"
+                                                                        disabled={busy}
+                                                                        onClick={() => {
+                                                                            const reason = window.prompt(
+                                                                                `Reason for releasing cashout ${p.reference ?? p.id}:`
+                                                                            );
+
+                                                                            if (reason === null) {
+                                                                                return;
+                                                                            }
+
+                                                                            const cleanReason = reason.trim();
+
+                                                                            if (!cleanReason) {
+                                                                                window.alert(
+                                                                                    'A release reason is required.'
+                                                                                );
+                                                                                return;
+                                                                            }
+
+                                                                            if (
+                                                                                !window.confirm(
+                                                                                    `Release ${formatCurrency(Number(p.gross_amount))} back to the driver wallet?`
+                                                                                )
+                                                                            ) {
+                                                                                return;
+                                                                            }
+
+                                                                            releaseDriverCashout(
+                                                                                p.id,
+                                                                                cleanReason
+                                                                            );
+                                                                        }}
+                                                                        className="h-8 text-xs"
+                                                                    >
+                                                                        Release
+                                                                    </Button>
+                                                                )}
+
+                                                                {!canRetry && !canRelease && (
+                                                                    <span className="text-xs text-tride-text-muted">
+                                                                        No action
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        ) : (
+                                            <tr>
+                                                <td
+                                                    colSpan={10}
+                                                    className="px-4 py-12 text-center text-tride-text-muted"
+                                                >
+                                                    No driver cashouts found
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            {payoutLastPage > 1 && (
+                                <div className="flex justify-between items-center mt-4 pt-4 border-t border-tride-border">
+                                    <span className="text-sm text-tride-text-muted">
+                                        Page {payoutPage} of {payoutLastPage}
+                                    </span>
+
+                                    <div className="flex gap-2">
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={payoutPage <= 1 || payoutLoading}
+                                            onClick={() => setPayoutPage((page) => page - 1)}
+                                        >
+                                            Previous
+                                        </Button>
+
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={
+                                                payoutPage >= payoutLastPage ||
+                                                payoutLoading
+                                            }
+                                            onClick={() => setPayoutPage((page) => page + 1)}
+                                        >
+                                            Next
+                                        </Button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
                     </div>
                 )}
 

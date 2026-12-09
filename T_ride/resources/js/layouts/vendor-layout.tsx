@@ -1,8 +1,7 @@
-import { useState, useEffect } from "react"
-import { Link, usePage, router } from "@inertiajs/react"
-import { LayoutGrid, Package, Settings, LogOut, X, Menu, Bell } from "lucide-react"
+import { useState } from "react"
+import { Link, usePage } from "@inertiajs/react"
+import { LayoutGrid, Package, ShoppingBag, Settings, LogOut, X, Menu, Bell } from "lucide-react"
 import { cn } from "@/lib/utils"
-import authService from "@/services/authService"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { initializeTheme } from "@/hooks/use-appearance"
 
@@ -19,41 +18,45 @@ if (typeof window !== "undefined") {
 }
 
 export function VendorLayout({ children, title, description, actions }: VendorLayoutProps) {
-  const [user, setUser] = useState<{ name: string } | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const { url } = usePage()
 
-  // Check authentication on mount
-  useEffect(() => {
-    if (!authService.isAuthenticated()) {
-      // User is not logged in, redirect to login
-      router.visit("/admin/login")
-      return
+  const { url, props } = usePage<{
+    auth?: {
+      user?: {
+        id: number
+        name: string
+        email?: string
+      } | null
     }
-    
-    const currentUser = authService.getUser()
-    if (currentUser) {
-      setUser(currentUser)
+  }>()
+
+  const user = props.auth?.user ?? null
+
+  const handleLogout = async () => {
+    try {
+      const xsrfCookie = document.cookie
+        .split("; ")
+        .find((row) => row.startsWith("XSRF-TOKEN="))
+        ?.split("=")
+        .slice(1)
+        .join("=")
+
+      await fetch("/vendor/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "text/html,application/xhtml+xml",
+          "X-Requested-With": "XMLHttpRequest",
+          ...(xsrfCookie
+            ? { "X-XSRF-TOKEN": decodeURIComponent(xsrfCookie) }
+            : {}),
+        },
+      })
+    } finally {
+      localStorage.removeItem("auth_token")
+      localStorage.removeItem("user")
+      window.location.assign("/vendor/login")
     }
-    setIsLoading(false)
-  }, [])
-
-  // Show loading state while checking auth
-  if (isLoading) {
-    return (
-      <div className="flex min-h-screen bg-tride-dark items-center justify-center transition-colors duration-300">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-tride-yellow border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-tride-text-muted">Loading...</p>
-        </div>
-      </div>
-    )
-  }
-
-  const handleLogout = () => {
-    authService.logout()
-    router.visit("/admin/login")
   }
 
   const getInitials = (name: string) => {
@@ -112,7 +115,9 @@ export function VendorLayout({ children, title, description, actions }: VendorLa
 
         <nav className="flex-1 space-y-2 overflow-y-auto custom-scrollbar">
           <NavItem onClick={handleNavClick} href="/vendor" icon={<LayoutGrid size={20} />} label="Dashboard" active={isActive("/vendor")} />
+          <NavItem onClick={handleNavClick} href="/vendor/orders" icon={<ShoppingBag size={20} />} label="Orders" active={isActive("/vendor/orders")} />
           <NavItem onClick={handleNavClick} href="/vendor/products" icon={<Package size={20} />} label="Products" active={isActive("/vendor/products")} />
+          <NavItem onClick={handleNavClick} href="/vendor/settings" icon={<Settings size={20} />} label="Settings" active={isActive("/vendor/settings")} />
         </nav>
 
         {/* Logout Button */}

@@ -5,7 +5,7 @@ import { ArrowLeft, Building, Globe, Layers, Plane, ShieldAlert, CheckCircle, Na
 import { Button } from "@/components/ui/button"
 import { Link } from "@inertiajs/react"
 import cityZoneService, { City } from "@/services/cityZoneService"
-import { GoogleMap } from "@react-google-maps/api"
+import { GoogleMap, Marker } from "@react-google-maps/api"
 import { useGoogleMaps } from "@/providers/GoogleMapsProvider"
 
 export default function ViewCity({ id }: { id: number }) {
@@ -182,7 +182,7 @@ export default function ViewCity({ id }: { id: number }) {
                                     {isLoaded ? (
                                         <GoogleMap
                                             mapContainerStyle={mapContainerStyle}
-                                            center={defaultCenter}
+                                            center={city.lat && city.lng ? { lat: Number(city.lat), lng: Number(city.lng) } : defaultCenter}
                                             zoom={11}
                                             options={{
                                                 disableDefaultUI: true,
@@ -253,7 +253,11 @@ export default function ViewCity({ id }: { id: number }) {
                                                     },
                                                 ]
                                             }}
-                                        />
+                                        >
+                                            {city.lat && city.lng && (
+                                                <Marker position={{ lat: Number(city.lat), lng: Number(city.lng) }} />
+                                            )}
+                                        </GoogleMap>
                                     ) : (
                                         <div className="flex items-center justify-center h-full text-tride-text-muted">
                                             <div className="flex flex-col items-center">

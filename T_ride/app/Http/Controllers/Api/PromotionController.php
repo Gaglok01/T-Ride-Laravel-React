@@ -63,11 +63,19 @@ class PromotionController extends Controller
     {
         $validated = $request->validate([
             'code' => 'required|string|unique:promotions,code',
+            'service_type' => 'nullable|in:ride,delivery,courier,rental',
+            'vendor_id' => 'nullable|exists:vendors,id',
             'type' => 'required|in:percentage,fixed',
-            'value' => 'required|numeric',
-            'max_uses' => 'required|integer',
+            'value' => 'required|numeric|min:0',
+            'minimum_amount' => 'nullable|numeric|min:0',
+            'maximum_discount' => 'nullable|numeric|min:0',
+            'free_delivery' => 'nullable|boolean',
+            'is_featured' => 'nullable|boolean',
+            'title' => 'nullable|string|max:255',
+            'description' => 'nullable|string',
+            'max_uses' => 'nullable|integer|min:1',
             'valid_until' => 'required|date|after_or_equal:today',
-            'status' => 'in:active,paused'
+            'status' => 'nullable|in:active,paused'
         ]);
 
         $promo = Promotion::create($validated);
@@ -80,12 +88,20 @@ class PromotionController extends Controller
         $promo = Promotion::findOrFail($id);
 
         $validated = $request->validate([
-            'code' => 'string|unique:promotions,code,' . $promo->id,
-            'type' => 'in:percentage,fixed',
-            'value' => 'numeric',
-            'max_uses' => 'integer',
-            'valid_until' => 'date|after_or_equal:today',
-            'status' => 'in:active,paused,expired'
+            'code' => 'sometimes|string|unique:promotions,code,' . $promo->id,
+            'service_type' => 'nullable|in:ride,delivery,courier,rental',
+            'vendor_id' => 'nullable|exists:vendors,id',
+            'type' => 'sometimes|in:percentage,fixed',
+            'value' => 'sometimes|numeric|min:0',
+            'minimum_amount' => 'nullable|numeric|min:0',
+            'maximum_discount' => 'nullable|numeric|min:0',
+            'free_delivery' => 'nullable|boolean',
+            'is_featured' => 'nullable|boolean',
+            'title' => 'nullable|string|max:255',
+            'description' => 'nullable|string',
+            'max_uses' => 'nullable|integer|min:1',
+            'valid_until' => 'sometimes|date|after_or_equal:today',
+            'status' => 'sometimes|in:active,paused,expired'
         ]);
 
         $promo->update($validated);

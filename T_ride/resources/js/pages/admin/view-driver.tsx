@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { AdminLayout } from "@/layouts/admin-layout"
-import { ArrowLeft, User, Phone, Mail, Car, Star, FileText, CheckCircle, XCircle, ShieldCheck, AlertTriangle, RefreshCw, CreditCard } from "lucide-react"
+import { ArrowLeft, User, Phone, Mail, Car, Star, FileText, CheckCircle, XCircle, ShieldCheck, AlertTriangle, RefreshCw, CreditCard , KeyRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Link } from "@inertiajs/react"
 import axios from "@/lib/axios"
@@ -18,6 +18,7 @@ interface DriverData {
         type_name: string
     }
     status: string
+    account_status?: string
     image?: string
     vehicle_model: string
     trips: number
@@ -29,11 +30,21 @@ interface DriverData {
     background_report_key?: string
     admin_override?: boolean
     created_at: string
+    eligible_products?: string[]
 }
 
 export default function ViewDriver({ id }: { id: number }) {
     const [driver, setDriver] = useState<DriverData | null>(null)
     const [loading, setLoading] = useState(true)
+    const [showPasswordReset, setShowPasswordReset] = useState(false)
+    const [temporaryPassword, setTemporaryPassword] = useState("")
+    const [confirmTemporaryPassword, setConfirmTemporaryPassword] = useState("")
+    const [resettingPassword, setResettingPassword] = useState(false)
+
+    const [selectedServices, setSelectedServices] = useState<string[]>([])
+    const [savingServices, setSavingServices] = useState(false)
+
+    const serviceOptions = ["T-Go", "T-Comfort", "T-XL", "T-Elite", "Courier", "Delivery", "Rental"]
 
     useEffect(() => {
         const fetchDriver = async () => {
@@ -41,6 +52,7 @@ export default function ViewDriver({ id }: { id: number }) {
                 const res = await axios.get(`/admin/drivers/${id}`)
                 if (res.data.success) {
                     setDriver(res.data.data)
+                    setSelectedServices(res.data.data.eligible_products || [])
                 }
             } catch (error) {
                 console.error("Failed to fetch driver:", error)
@@ -50,6 +62,83 @@ export default function ViewDriver({ id }: { id: number }) {
         }
         fetchDriver()
     }, [id])
+
+    const toggleService = (service: string) => {
+        setSelectedServices(prev =>
+            prev.includes(service)
+                ? prev.filter(item => item !== service)
+                : [...prev, service]
+        )
+    }
+
+    const saveServices = async () => {
+        if (!driver) return
+
+        setSavingServices(true)
+        try {
+            const res = await axios.put(`/admin/drivers/${driver.id}`, {
+                eligible_products: selectedServices,
+            })
+
+            if (res.data.success) {
+                setDriver(prev => prev ? ({ ...prev, eligible_products: selectedServices }) : null)
+                alert("Driver services updated successfully.")
+            } else {
+                alert(res.data.message || "Failed to update driver services.")
+            }
+        } catch (e) {
+            console.error(e)
+            alert("Failed to update driver services.")
+        } finally {
+            setSavingServices(false)
+        }
+    }
+
+    const handleTemporaryPasswordReset = async () => {
+        if (!driver) return
+
+        if (temporaryPassword.length < 8) {
+            alert("Temporary password must be at least 8 characters.")
+            return
+        }
+
+        if (temporaryPassword !== confirmTemporaryPassword) {
+            alert("Passwords do not match.")
+            return
+        }
+
+        try {
+            setResettingPassword(true)
+
+            const res = await axios.post(
+                `/admin/drivers/${driver.id}/temporary-password`,
+                {
+                    password: temporaryPassword,
+                    password_confirmation: confirmTemporaryPassword,
+                }
+            )
+
+            if (res.data.status || res.data.success) {
+                alert(
+                    res.data.message ||
+                    "Temporary password set successfully. The account must create a new password at next login."
+                )
+                setTemporaryPassword("")
+                setConfirmTemporaryPassword("")
+                setShowPasswordReset(false)
+            } else {
+                alert(res.data.message || "Failed to reset password.")
+            }
+        } catch (error: any) {
+            console.error("Password reset failed:", error)
+            alert(
+                error?.response?.data?.message ||
+                "Failed to reset password."
+            )
+        } finally {
+            setResettingPassword(false)
+        }
+    }
 
     if (loading) {
         return (
@@ -84,6 +173,82 @@ export default function ViewDriver({ id }: { id: number }) {
                 </div>
             }
         >
+            <div className="mb-6 bg-tride-card border border-tride-border rounded-2xl p-5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                        <div className="flex items-center gap-2">
+                            <KeyRound size={18} className="text-tride-yellow" />
+                            <h3 className="font-bold text-tride-text">
+                                Administrative Password Reset
+                            </h3>
+                        </div>
+                        <p className="text-sm text-tride-text-muted mt-1">
+                            Set a temporary password. Existing sessions will be invalidated and a new password will be required at the next login.
+                        </p>
+                    </div>
+
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setShowPasswordReset(prev => !prev)}
+                    >
+                        <KeyRound size={15} className="mr-2" />
+                        {showPasswordReset ? "Cancel Reset" : "Reset Password"}
+                    </Button>
+                </div>
+
+                {showPasswordReset && (
+                    <div className="mt-5 pt-5 border-t border-tride-border">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-xs font-semibold text-tride-text-muted mb-2">
+                                    Temporary Password
+                                </label>
+                                <input
+                                    type="password"
+                                    autoComplete="new-password"
+                                    value={temporaryPassword}
+                                    onChange={(e) => setTemporaryPassword(e.target.value)}
+                                    className="w-full px-4 py-3 rounded-xl bg-tride-hover border border-tride-border text-tride-text outline-none focus:border-tride-yellow"
+                                    placeholder="Minimum 8 characters"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-semibold text-tride-text-muted mb-2">
+                                    Confirm Temporary Password
+                                </label>
+                                <input
+                                    type="password"
+                                    autoComplete="new-password"
+                                    value={confirmTemporaryPassword}
+                                    onChange={(e) => setConfirmTemporaryPassword(e.target.value)}
+                                    className="w-full px-4 py-3 rounded-xl bg-tride-hover border border-tride-border text-tride-text outline-none focus:border-tride-yellow"
+                                    placeholder="Re-enter temporary password"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="mt-4 flex items-center justify-end">
+                            <Button
+                                type="button"
+                                disabled={
+                                    resettingPassword ||
+                                    temporaryPassword.length < 8 ||
+                                    temporaryPassword !== confirmTemporaryPassword
+                                }
+                                onClick={handleTemporaryPasswordReset}
+                            >
+                                <KeyRound size={15} className="mr-2" />
+                                {resettingPassword
+                                    ? "Resetting..."
+                                    : "Set Temporary Password"}
+                            </Button>
+                        </div>
+                    </div>
+                )}
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Profile Card */}
                 <div className="bg-tride-card border border-tride-border rounded-3xl p-6 lg:col-span-1 h-fit">
@@ -117,6 +282,18 @@ export default function ViewDriver({ id }: { id: number }) {
                                 </span>
                              )}
 
+                             {driver.account_status && (
+                                <span className={`px-4 py-1.5 rounded-full text-xs font-bold border uppercase tracking-wider ${
+                                    driver.account_status === 'approved'
+                                        ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/20'
+                                        : driver.account_status === 'rejected'
+                                            ? 'bg-red-500/20 text-red-400 border-red-500/20'
+                                            : 'bg-amber-500/20 text-amber-400 border-amber-500/20'
+                                }`}>
+                                    {driver.account_status}
+                                </span>
+                             )}
+
                              {driver.admin_override && (
                                 <span className="px-4 py-1.5 rounded-full text-xs font-bold border uppercase tracking-wider flex items-center gap-1 bg-blue-500/20 text-blue-400 border-blue-500/20">
                                    <AlertTriangle size={12} />
@@ -134,6 +311,47 @@ export default function ViewDriver({ id }: { id: number }) {
                             )}
                             <InfoRow icon={<Car size={16} />} label="Vehicle" value={driver.vehicle_model} />
                             <InfoRow icon={<FileText size={16} />} label="Type" value={driver.type?.type_name || 'N/A'} />
+
+                            <div className="pt-3 border-t border-tride-border">
+                                <div className="flex items-center justify-between gap-3 mb-3">
+                                    <p className="text-xs uppercase tracking-wider text-tride-text-muted font-semibold">
+                                        Eligible Services
+                                    </p>
+                                    <span className="text-[11px] text-tride-text-muted">
+                                        {selectedServices.length} selected
+                                    </span>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2">
+                                    {serviceOptions.map((service) => {
+                                        const checked = selectedServices.includes(service)
+
+                                        return (
+                                            <button
+                                                key={service}
+                                                type="button"
+                                                onClick={() => toggleService(service)}
+                                                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors text-left ${
+                                                    checked
+                                                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                                                        : "bg-tride-hover text-tride-text-muted border-tride-border hover:border-tride-yellow/50"
+                                                }`}
+                                            >
+                                                {checked ? "✓ " : "+ "}
+                                                {service}
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+
+                                <Button
+                                    className="w-full justify-center mt-3"
+                                    disabled={savingServices}
+                                    onClick={saveServices}
+                                >
+                                    {savingServices ? "Saving..." : "Save Services"}
+                                </Button>
+                            </div>
                             
                             {/* Identity Fields */}
                             {driver.cnic && (
@@ -177,7 +395,7 @@ export default function ViewDriver({ id }: { id: number }) {
                                 onClick={async () => {
                                     try {
                                         const res = await axios.post(
-                                            `/api/admin/trust-compliance/toggle-admin-override/${driver.id}`
+                                            `/admin/trust-compliance/toggle-admin-override/${driver.id}`
                                         )
 
                                         if (res.data.status) {
@@ -186,6 +404,7 @@ export default function ViewDriver({ id }: { id: number }) {
                                                     ...prev,
                                                     admin_override: res.data.data.admin_override,
                                                     status: res.data.data.driver_status,
+                                                    account_status: res.data.data.account_status,
                                                 }) : null
                                             )
 
@@ -264,7 +483,7 @@ export default function ViewDriver({ id }: { id: number }) {
                                 onClick={async () => {
                                     try {
                                         const res = await axios.post(
-                                            `/api/admin/trust-compliance/toggle-admin-override/${driver.id}`
+                                            `/admin/trust-compliance/toggle-admin-override/${driver.id}`
                                         )
 
                                         if (res.data.status) {

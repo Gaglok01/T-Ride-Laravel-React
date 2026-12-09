@@ -18,7 +18,7 @@ class DashboardController extends Controller
     public function getStats()
     {
         // 1. Total Revenue
-        $dbRideRevenue = Ride::sum('fare');
+        $dbRideRevenue = Ride::where('status', 'completed')->where('payment_status', 'paid')->sum('fare');
         $dbDeliveryRevenue = DeliveryOrder::sum('total_amount');
         $dbCourierRevenue = Order::where('status', 'delivered')->sum('fee');
         $dbTotal = $dbRideRevenue + $dbDeliveryRevenue + $dbCourierRevenue;
@@ -26,22 +26,22 @@ class DashboardController extends Controller
         $totalRevenue = $dbTotal; 
 
         // 2. Active Drivers
-        $activeDrivers = Driver::where('status', 'active')->count();
+        $activeDrivers = Driver::where('is_online', 1)->where('account_status', 'approved')->count();
 
         // 3. Active Trips (Ongoing rides, delivery orders, and courier orders)
         $activeRides = Ride::where('status', 'in_progress')->count();
         $activeDeliveries = DeliveryOrder::whereIn('status', ['preparing', 'on_the_way'])->count();
-        $activeCouriers = Order::whereIn('status', ['picked_up', 'in_transit'])->count();
+        $activeCouriers = Order::whereIn('status', ['picked_up', 'in_transit', 'In Transit'])->count();
         $activeTrips = $activeRides + $activeDeliveries + $activeCouriers;
 
         // 4. Pending Issues
-        $pendingBookings = ManualBooking::where('status', 'pending')->count();
+        $pendingBookings = ManualBooking::whereNotIn('status', ['completed', 'cancelled', 'no_show'])->count();
 
         // Earning chart data (last 7 days)
         $earningsChart = [];
         for ($i = 6; $i >= 0; $i--) {
             $date = Carbon::now()->subDays($i);
-            $dailyRideRevenue = Ride::whereDate('created_at', $date)->sum('fare');
+            $dailyRideRevenue = Ride::where('status', 'completed')->where('payment_status', 'paid')->whereDate('completed_at', $date)->sum('fare');
             $dailyDeliveryRevenue = DeliveryOrder::whereDate('created_at', $date)->sum('total_amount');
             $dailyCourierRevenue = Order::where('status', 'delivered')
                 ->whereDate('created_at', $date)
@@ -67,39 +67,39 @@ class DashboardController extends Controller
         $lastQuarterEnd = Carbon::now()->subQuarter()->lastOfQuarter();
 
         // Calculate This Week
-        $thisWeekRide = Ride::where('created_at', '>=', $thisWeekStart)->sum('fare');
+        $thisWeekRide = Ride::where('status', 'completed')->where('payment_status', 'paid')->where('completed_at', '>=', $thisWeekStart)->sum('fare');
         $thisWeekDelivery = DeliveryOrder::where('created_at', '>=', $thisWeekStart)->sum('total_amount');
         $thisWeekCourier = Order::where('status', 'delivered')->where('created_at', '>=', $thisWeekStart)->sum('fee');
         $thisWeekTotal = $thisWeekRide + $thisWeekDelivery + $thisWeekCourier;
 
         // Calculate Last Week
-        $lastWeekRide = Ride::whereBetween('created_at', [$lastWeekStart, $lastWeekEnd])->sum('fare');
+        $lastWeekRide = Ride::where('status', 'completed')->where('payment_status', 'paid')->whereBetween('completed_at', [$lastWeekStart, $lastWeekEnd])->sum('fare');
         $lastWeekDelivery = DeliveryOrder::whereBetween('created_at', [$lastWeekStart, $lastWeekEnd])->sum('total_amount');
         $lastWeekCourier = Order::where('status', 'delivered')->whereBetween('created_at', [$lastWeekStart, $lastWeekEnd])->sum('fee');
         $lastWeekTotal = $lastWeekRide + $lastWeekDelivery + $lastWeekCourier;
         $weekChange = $lastWeekTotal > 0 ? round((($thisWeekTotal - $lastWeekTotal) / $lastWeekTotal) * 100, 1) : 0;
 
         // Calculate This Month
-        $thisMonthRide = Ride::where('created_at', '>=', $thisMonthStart)->sum('fare');
+        $thisMonthRide = Ride::where('status', 'completed')->where('payment_status', 'paid')->where('completed_at', '>=', $thisMonthStart)->sum('fare');
         $thisMonthDelivery = DeliveryOrder::where('created_at', '>=', $thisMonthStart)->sum('total_amount');
         $thisMonthCourier = Order::where('status', 'delivered')->where('created_at', '>=', $thisMonthStart)->sum('fee');
         $thisMonthTotal = $thisMonthRide + $thisMonthDelivery + $thisMonthCourier;
 
         // Calculate Last Month
-        $lastMonthRide = Ride::whereBetween('created_at', [$lastMonthStart, $lastMonthEnd])->sum('fare');
+        $lastMonthRide = Ride::where('status', 'completed')->where('payment_status', 'paid')->whereBetween('completed_at', [$lastMonthStart, $lastMonthEnd])->sum('fare');
         $lastMonthDelivery = DeliveryOrder::whereBetween('created_at', [$lastMonthStart, $lastMonthEnd])->sum('total_amount');
         $lastMonthCourier = Order::where('status', 'delivered')->whereBetween('created_at', [$lastMonthStart, $lastMonthEnd])->sum('fee');
         $lastMonthTotal = $lastMonthRide + $lastMonthDelivery + $lastMonthCourier;
         $monthChange = $lastMonthTotal > 0 ? round((($thisMonthTotal - $lastMonthTotal) / $lastMonthTotal) * 100, 1) : 0;
 
         // Calculate This Quarter
-        $thisQuarterRide = Ride::where('created_at', '>=', $thisQuarterStart)->sum('fare');
+        $thisQuarterRide = Ride::where('status', 'completed')->where('payment_status', 'paid')->where('completed_at', '>=', $thisQuarterStart)->sum('fare');
         $thisQuarterDelivery = DeliveryOrder::where('created_at', '>=', $thisQuarterStart)->sum('total_amount');
         $thisQuarterCourier = Order::where('status', 'delivered')->where('created_at', '>=', $thisQuarterStart)->sum('fee');
         $thisQuarterTotal = $thisQuarterRide + $thisQuarterDelivery + $thisQuarterCourier;
 
         // Calculate Last Quarter
-        $lastQuarterRide = Ride::whereBetween('created_at', [$lastQuarterStart, $lastQuarterEnd])->sum('fare');
+        $lastQuarterRide = Ride::where('status', 'completed')->where('payment_status', 'paid')->whereBetween('completed_at', [$lastQuarterStart, $lastQuarterEnd])->sum('fare');
         $lastQuarterDelivery = DeliveryOrder::whereBetween('created_at', [$lastQuarterStart, $lastQuarterEnd])->sum('total_amount');
         $lastQuarterCourier = Order::where('status', 'delivered')->whereBetween('created_at', [$lastQuarterStart, $lastQuarterEnd])->sum('fee');
         $lastQuarterTotal = $lastQuarterRide + $lastQuarterDelivery + $lastQuarterCourier;
@@ -152,10 +152,10 @@ class DashboardController extends Controller
             'status' => true,
             'data' => [
                 'stats' => [
-                    ['title' => 'Total Revenue', 'value' => '$' . number_format($totalRevenue, 2), 'trend' => '+12%', 'icon' => 'dollar'],
-                    ['title' => 'Active Drivers', 'value' => (string)$activeDrivers, 'trend' => '+5%', 'icon' => 'car'],
+                    ['title' => 'Total Revenue', 'value' => '$' . number_format($totalRevenue, 2), 'trend' => 'N/A', 'icon' => 'dollar'],
+                    ['title' => 'Active Drivers', 'value' => (string)$activeDrivers, 'trend' => 'N/A', 'icon' => 'car'],
                     ['title' => 'Active Trips', 'value' => (string)$activeTrips, 'trend' => 'Now', 'icon' => 'trip'],
-                    ['title' => 'Pending Work', 'value' => (string)$pendingBookings, 'trend' => '-2', 'icon' => 'issue'],
+                    ['title' => 'Pending Work', 'value' => (string)$pendingBookings, 'trend' => 'N/A', 'icon' => 'issue'],
                 ],
                 'earningsChart' => $earningsChart,
                 'earningsSummary' => $earningsSummary,

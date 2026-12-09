@@ -1,25 +1,12 @@
+import { useEffect, useState } from 'react';
+import axios from 'axios';
 import { 
     AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
     PieChart, Pie, Cell, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar
 } from 'recharts';
 import { PieChart as PieChartIcon, TrendingUp, Users, Activity, BarChart3, Star } from 'lucide-react';
 
-const revenueData = [
-    { name: 'Jul', rides: 1.2, delivery: 0.8, courier: 0.4, rentals: 0.1 },
-    { name: 'Aug', rides: 1.4, delivery: 0.9, courier: 0.5, rentals: 0.2 },
-    { name: 'Sep', rides: 1.6, delivery: 1.1, courier: 0.6, rentals: 0.2 },
-    { name: 'Oct', rides: 1.8, delivery: 1.3, courier: 0.7, rentals: 0.3 },
-    { name: 'Nov', rides: 2.1, delivery: 1.5, courier: 0.8, rentals: 0.4 },
-    { name: 'Dec', rides: 2.4, delivery: 1.8, courier: 1.1, rentals: 0.5 },
-    { name: 'Jan', rides: 2.8, delivery: 2.1, courier: 1.4, rentals: 0.6 },
-];
 
-const distributionData = [
-    { name: 'Rides', value: 48, color: '#3b82f6', amount: '$1.45M' },
-    { name: 'Food Delivery', value: 28, color: '#2563eb', amount: '$1.05M' },
-    { name: 'Courier', value: 15, color: '#10b981', amount: '$0.58M' },
-    { name: 'Rentals', value: 9, color: '#f59e0b', amount: '$0.10M' },
-];
 
 const radarData = [
     { subject: 'Revenue', A: 120, fullMark: 150 },
@@ -31,6 +18,63 @@ const radarData = [
 ];
 
 export function OverviewTab() {
+    // T-RIDE V4H-4B VERIFIED REVENUE
+    const [verifiedData, setVerifiedData] = useState<any>(null);
+
+    useEffect(() => {
+        let mounted = true;
+
+        axios.get('/admin/dashboard/production')
+            .then((response) => {
+                if (
+                    mounted &&
+                    response.data?.status &&
+                    response.data?.data?.metrics
+                ) {
+                    setVerifiedData(response.data.data);
+                }
+            })
+            .catch((error) => {
+                console.error('Overview verified revenue error', error);
+            });
+
+        return () => {
+            mounted = false;
+        };
+    }, []);
+
+    // No service-level payment attribution is verified yet.
+    // Do not assign manual booking receipts to Rides or Courier.
+    // T-RIDE V4H-4F BACKEND REVENUE
+
+    const revenueData = (
+        verifiedData?.analytics_revenue_trend ?? []
+    ).map((row: any) => ({
+        name: row.period,
+        rides: Number(row.rides ?? 0),
+        delivery: Number(row.delivery ?? 0),
+        courier: Number(row.courier ?? 0),
+        rentals: Number(row.rentals ?? 0),
+    }));
+
+    const distributionData = (
+        verifiedData?.analytics_revenue_distribution ?? []
+    ).map((row: any) => ({
+        name: row.name,
+        value: Number(row.value ?? 0),
+        amount: new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency: 'USD'
+        }).format(Number(row.value ?? 0)),
+        color: ({
+            Rides: '#3b82f6',
+            'Food Delivery': '#2563eb',
+            Courier: '#10b981',
+            Rentals: '#f59e0b',
+        } as Record<string, string>)[row.name] ?? '#64748b',
+    }));
+
+
     return (
         <div className="space-y-8">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
@@ -54,7 +98,7 @@ export function OverviewTab() {
                                     </linearGradient>
                                 </defs>
                                 <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} />
-                                <YAxis axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} tickFormatter={(v) => `$${v}M`} />
+                                <YAxis axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} tickFormatter={(v) => `$${v}`} />
                                 <Tooltip 
                                     contentStyle={{ backgroundColor: '#1f2937', border: 'none', borderRadius: '16px', color: '#fff', boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.1)' }}
                                     itemStyle={{ fontSize: '12px' }}

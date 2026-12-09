@@ -7,11 +7,12 @@ import {
 } from "lucide-react"
 import { Button, IconButton } from "@/components/ui/button"
 import { UserModal } from "@/components/admin/UserModal"
-import { DeleteConfirmationModal } from "@/components/admin/DeleteConfirmationModal"
+import { Modal, ModalButton, ModalError, ModalInput } from "@/components/ui/modal"
 import { StatusUpdateModal } from "@/components/admin/StatusUpdateModal"
 import { ModalSelect } from "@/components/ui/modal"
 import { Check, X } from "lucide-react"
 import axios from "@/lib/axios"
+// TRIDE_RBAC_UI_V2C6
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { Link } from "@inertiajs/react"
@@ -76,10 +77,64 @@ export default function UsersPage() {
     const [userToUpdateStatus, setUserToUpdateStatus] = useState<User | null>(null)
     const [isUpdatingStatus, setIsUpdatingStatus] = useState(false)
     
-    // Delete Modal State
-    const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
-    const [userToDelete, setUserToDelete] = useState<User | null>(null)
-    const [isDeleting, setIsDeleting] = useState(false)
+    const [permissions, setPermissions] = useState<string[]>([])
+    const [isSuperAdmin, setIsSuperAdmin] = useState(false)
+    const [identityReady, setIdentityReady] = useState(false)
+    const [passwordUser, setPasswordUser] = useState<User | null>(null)
+    const [temporaryPassword, setTemporaryPassword] = useState("")
+    const [passwordConfirmation, setPasswordConfirmation] = useState("")
+    const [passwordError, setPasswordError] = useState("")
+    const [passwordSaving, setPasswordSaving] = useState(false)
+
+    const can = (permission: string) =>
+        identityReady && (isSuperAdmin || permissions.includes(permission))
+
+    const isPrivileged = (user: User) =>
+        (user.roles || []).some(role =>
+            ["admin", "super_admin"].includes(role.name)
+        )
+
+    useEffect(() => {
+        let active = true
+        axios.get("/admin/me").then(({ data }) => {
+            if (!active) return
+            setPermissions(Array.isArray(data.permissions) ? data.permissions : [])
+            setIsSuperAdmin(data.is_super_admin === true)
+            setIdentityReady(true)
+        }).catch(error => {
+            console.error("RBAC identity unavailable:", error)
+            if (active) setIdentityReady(false)
+        })
+        return () => { active = false }
+    }, [])
+
+    const handleTemporaryPassword = async () => {
+        if (!passwordUser || !can("edit_users") || isPrivileged(passwordUser)) return
+        if (temporaryPassword.length < 8) {
+            setPasswordError("Password must contain at least 8 characters.")
+            return
+        }
+        if (temporaryPassword !== passwordConfirmation) {
+            setPasswordError("Passwords do not match.")
+            return
+        }
+        try {
+            setPasswordSaving(true)
+            setPasswordError("")
+            await axios.post(`/admin/users/${passwordUser.id}/temporary-password`, {
+                password: temporaryPassword,
+                password_confirmation: passwordConfirmation
+            })
+            setPasswordUser(null)
+            setTemporaryPassword("")
+            setPasswordConfirmation("")
+            alert("Temporary password updated. Existing access tokens were invalidated.")
+        } catch (error: any) {
+            setPasswordError(error?.response?.data?.message || "Password update failed.")
+        } finally {
+            setPasswordSaving(false)
+        }
+    }
 
     // Filter dropdown state replaced by new logic
 
@@ -137,8 +192,23 @@ export default function UsersPage() {
     const handleSaveUser = async (formData: FormData) => {
         try {
             if (editingUser) {
-                // Update
-                await axios.post(`/admin/users/${editingUser.id}`, formData, {
+                // Update using Laravel multipart method spoofing.
+                const updateData = new FormData()
+                updateData.append("_method", "PUT")
+
+                for (const field of ["name", "email", "phone_number"]) {
+                    const value = formData.get(field)
+                    if (typeof value === "string") {
+                        updateData.append(field, value)
+                    }
+                }
+
+                const photo = formData.get("photo")
+                if (photo instanceof File && photo.size > 0) {
+                    updateData.append("photo", photo)
+                }
+
+                await axios.post(`/admin/users/${editingUser.id}`, updateData, {
                     headers: { "Content-Type": "multipart/form-data" },
                 })
             } else {
@@ -153,28 +223,6 @@ export default function UsersPage() {
         } catch (error) {
             console.error("Failed to save user:", error)
             throw error // Re-throw to be caught by modal
-        }
-    }
-
-    const confirmDelete = (user: User) => {
-        setUserToDelete(user)
-        setIsDeleteModalOpen(true)
-    }
-
-    const handleDeleteUser = async () => {
-        if (!userToDelete) return
-        
-        try {
-            setIsDeleting(true)
-            await axios.delete(`/admin/users/${userToDelete.id}`)
-            fetchUsers()
-            setIsDeleteModalOpen(false)
-            setUserToDelete(null)
-        } catch (error) {
-            console.error("Failed to delete user:", error)
-            alert("Failed to delete user. Please try again.")
-        } finally {
-            setIsDeleting(false)
         }
     }
 
@@ -373,10 +421,10 @@ export default function UsersPage() {
                         )}
                         Export
                     </Button>
-                    <Button onClick={openCreateModal}>
+                    {can("create_users") && <Button onClick={openCreateModal}>
                         <Plus size={18} />
                         Add User
-                    </Button>
+                    </Button>}
                 </div>
             }
         >
@@ -520,8 +568,19 @@ export default function UsersPage() {
                                                 key={user.id} 
                                                 user={user}
                                                 onEdit={() => openEditModal(user)}
-                                                onDelete={() => confirmDelete(user)}
                                                 onToggleStatus={() => openStatusModal(user)}
+                                                onResetPassword={() => {
+                                                    setPasswordUser(user)
+                                                    setTemporaryPassword("")
+                                                    setPasswordConfirmation("")
+                                                    setPasswordError("")
+                                                }}
+                                                canEdit={can("edit_users") && !isPrivileged(user)}
+                                                canChangeStatus={can("suspend_users") && !(
+                                                    user.roles || []
+                                                ).some(role => role.name === "super_admin" ||
+                                                    (role.name === "admin" && !isSuperAdmin))}
+                                                canResetPassword={can("edit_users") && !isPrivileged(user)}
                                                 formatDate={formatDate}
                                                 formatWallet={formatWallet}
                                             />
@@ -593,15 +652,42 @@ export default function UsersPage() {
                 initialData={editingUser}
             />
 
-            <DeleteConfirmationModal
-                isOpen={isDeleteModalOpen}
-                onClose={() => setIsDeleteModalOpen(false)}
-                onConfirm={handleDeleteUser}
-                title="Delete User"
-                description="Are you sure you want to permanently delete this user account?"
-                itemName={userToDelete?.name}
-                isLoading={isDeleting}
-            />
+            <Modal
+                isOpen={passwordUser !== null}
+                onClose={() => {
+                    if (!passwordSaving) {
+                        setPasswordUser(null)
+                        setTemporaryPassword("")
+                        setPasswordConfirmation("")
+                        setPasswordError("")
+                    }
+                }}
+                title="Reset Temporary Password"
+                description={`Set a temporary password for ${passwordUser?.name || "user"}. Existing sessions will be invalidated.`}
+                size="sm"
+                footer={
+                    <>
+                        <ModalButton variant="secondary"
+                            onClick={() => setPasswordUser(null)}
+                            disabled={passwordSaving}>
+                            Cancel
+                        </ModalButton>
+                        <ModalButton variant="primary"
+                            onClick={handleTemporaryPassword}
+                            isLoading={passwordSaving}>
+                            Reset Password
+                        </ModalButton>
+                    </>
+                }
+            >
+                <div className="space-y-4">
+                    <ModalError message={passwordError} />
+                    <ModalInput label="Temporary Password" type="password"
+                        value={temporaryPassword} onChange={setTemporaryPassword} required />
+                    <ModalInput label="Confirm Password" type="password"
+                        value={passwordConfirmation} onChange={setPasswordConfirmation} required />
+                </div>
+            </Modal>
 
             <StatusUpdateModal
                 isOpen={isStatusModalOpen}
@@ -634,13 +720,16 @@ function StatsCard({ label, value, trend, trendUp, icon, iconBg }: { label: stri
 interface UserRowProps {
     user: User
     onEdit: () => void
-    onDelete: () => void
     onToggleStatus: () => void
+    onResetPassword: () => void
+    canEdit: boolean
+    canChangeStatus: boolean
+    canResetPassword: boolean
     formatDate: (date?: string) => string
     formatWallet: (balance?: number) => string
 }
 
-function UserRow({ user, onEdit, onDelete, onToggleStatus, formatDate, formatWallet }: UserRowProps) {
+function UserRow({ user, onEdit, onToggleStatus, onResetPassword, canEdit, canChangeStatus, canResetPassword, formatDate, formatWallet }: UserRowProps) {
     const getStatusStyles = (status: string) => {
         switch (status.toLowerCase()) {
             case 'active':
@@ -683,9 +772,9 @@ function UserRow({ user, onEdit, onDelete, onToggleStatus, formatDate, formatWal
             <td className="px-6 py-4 font-mono text-sm text-tride-text">{formatWallet(user.wallet_balance)}</td>
             <td className="px-6 py-4">
                 <button 
-                    onClick={onToggleStatus}
+                    disabled={!canChangeStatus} onClick={onToggleStatus}
                     className={`px-3 py-1 rounded-full text-xs font-bold border ${getStatusStyles(user.status)} hover:opacity-80 transition-opacity cursor-pointer`}
-                    title="Click to toggle status"
+                    title={canChangeStatus ? "Change status" : "Status (read only)"}
                 >
                     {user.status.charAt(0).toUpperCase() + user.status.slice(1)}
                 </button>
@@ -698,12 +787,18 @@ function UserRow({ user, onEdit, onDelete, onToggleStatus, formatDate, formatWal
                             <Eye size={16} />
                         </IconButton>
                     </Link>
-                    <IconButton tooltip="Edit" onClick={onEdit}>
-                        <Edit size={16} />
-                    </IconButton>
-                    <IconButton tooltip="Delete" variant="danger" onClick={onDelete}>
-                        <Trash2 size={16} />
-                    </IconButton>
+                    {canEdit && (
+                        <IconButton tooltip="Edit" onClick={onEdit}>
+                            <Edit size={16} />
+                        </IconButton>
+                    )}
+                    {canResetPassword && (
+                        <button type="button" onClick={onResetPassword}
+                            className="rounded-lg border border-tride-border px-2 py-1 text-xs text-tride-text hover:bg-tride-hover"
+                            title="Set temporary password">
+                            Reset Password
+                        </button>
+                    )}
                 </div>
             </td>
         </tr>

@@ -13,17 +13,17 @@ class DriverRatingController extends Controller
     public function getAnalytics()
     {
         $stats = [
-            'avg_driver_rating' => Driver::avg('rating') ?: 4.72,
-            'avg_rider_rating' => 4.85, // Mocked for now
-            'reviews_today' => DriverReview::whereDate('created_at', today())->count() ?: 1234,
-            'flagged_count' => DriverReview::where('is_flagged', true)->count() ?: 18,
-            'outliers_count' => 7, // Placeholder logic
-            'overrides_count' => 3, // Placeholder logic
+            'avg_driver_rating' => round((float) (Driver::avg('rating') ?? 0), 2),
+            'avg_rider_rating' => round((float) (DriverReview::whereNotNull('rating_dr')->avg('rating_dr') ?? 0), 2),
+            'reviews_today' => DriverReview::whereDate('created_at', today())->count(),
+            'flagged_count' => DriverReview::where('is_flagged', true)->count(),
+            'outliers_count' => DriverReview::where('status', 'moderated')->count(),
+            'overrides_count' => 0,
             
             // Keeping for frontend compatibility if needed
-            'overall_rating' => Driver::avg('rating') ?: 0,
+            'overall_rating' => round((float) (Driver::avg('rating') ?? 0), 2),
             'total_reviews' => DriverReview::count(),
-            'satisfaction_rate' => 94.2,
+            'satisfaction_rate' => 0,
             'flagged_content' => DriverReview::where('is_flagged', true)->count(),
         ];
 
@@ -39,11 +39,11 @@ class DriverRatingController extends Controller
                 return [
                     'id' => $review->id,
                     'trip_id' => $review->trip_id ?: 'TRIP-' . (8000 + $review->id),
-                    'driver' => $review->driver->name,
-                    'rider' => $review->user->name,
+                    'driver' => optional($review->driver)->name ?? 'Unknown Driver',
+                    'rider' => optional($review->user)->name ?? 'Unknown Rider',
                     'rating_rd' => $review->rating_rd,
-                    'rating_dr' => $review->rating_dr ?: 5,
-                    'comment' => $review->comment ?: '—',
+                    'rating_dr' => $review->rating_dr,
+                    'comment' => $review->comment,
                     'date' => $review->created_at->diffForHumans(),
                     'flagged' => $review->is_flagged,
                     'status' => $this->mapStatus($review->status, $review->is_flagged)
@@ -74,9 +74,9 @@ class DriverRatingController extends Controller
             'driver' => $review->driver,
             'rider' => $review->user,
             'rating_rd' => $review->rating_rd,
-            'rating_dr' => $review->rating_dr ?: 5,
-            'comment' => $review->comment ?: '—',
-            'driver_comment' => $review->driver_comment ?: '—',
+            'rating_dr' => $review->rating_dr,
+            'comment' => $review->comment,
+            'driver_comment' => $review->driver_comment,
             'date' => $review->created_at->format('Y-m-d H:i:s'),
             'flagged' => $review->is_flagged || $review->status === 'moderated',
             'status' => $this->mapStatus($review->status, $review->is_flagged)

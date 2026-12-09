@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import axios from 'axios';
 import { Head } from '@inertiajs/react';
 import { AdminLayout } from '@/layouts/admin-layout';
 import { 
@@ -35,6 +36,52 @@ const tabs = [
 export default function Analytics() {
     const [activeTab, setActiveTab] = useState("Overview");
     const [dateRange, setDateRange] = useState("Last 30 Days");
+
+    // T-RIDE V4H-3 VERIFIED ANALYTICS
+    const [production, setProduction] = useState<any>(null);
+    const [productionError, setProductionError] = useState(false);
+
+    useEffect(() => {
+        let active = true;
+
+        const load = async () => {
+            try {
+                const response = await axios.get(
+                    '/admin/dashboard/production'
+                );
+
+                if (!response.data?.status || !response.data?.data?.metrics) {
+                    throw new Error('Invalid production response');
+                }
+
+                if (active) {
+                    setProduction(response.data.data);
+                    setProductionError(false);
+                }
+            } catch (error) {
+                console.error('Analytics production fetch failed', error);
+                if (active) {
+                    setProduction(null);
+                    setProductionError(true);
+                }
+            }
+        };
+
+        load();
+
+        return () => {
+            active = false;
+        };
+    }, []);
+
+    const verifiedRevenue =
+        production && !productionError
+            ? new Intl.NumberFormat('en-US', {
+                  style: 'currency',
+                  currency: 'USD'
+              }).format(Number(production.metrics.received ?? 0))
+            : 'N/A';
+
 
     const dateRanges = ["Last 7 Days", "Last 30 Days", "This Month", "This Quarter", "This Year", "Custom Range"];
 
@@ -81,43 +128,43 @@ export default function Analytics() {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-8">
                 <AnalysisCard 
                     label="Total Revenue" 
-                    value="$3.18M" 
-                    trend="+18.5%" 
+                    value={verifiedRevenue}
+                    trend="N/A"
                     trendUp={true}
                     icon={<DollarSign size={20} className="text-blue-500" />} 
                 />
                 <AnalysisCard 
                     label="Total Trips" 
-                    value="456K" 
-                    trend="+12.3%" 
+                    value="N/A"
+                    trend="N/A"
                     trendUp={true}
                     icon={<Activity size={20} className="text-blue-500" />} 
                 />
                 <AnalysisCard 
                     label="Active Users" 
-                    value="89K" 
-                    trend="+8.7%" 
+                    value="N/A"
+                    trend="N/A"
                     trendUp={true}
                     icon={<Users size={20} className="text-blue-500" />} 
                 />
                 <AnalysisCard 
                     label="Driver Utilization" 
-                    value="78%" 
-                    trend="+5.2%" 
+                    value="N/A"
+                    trend="N/A"
                     trendUp={true}
                     icon={<Target size={20} className="text-blue-500" />} 
                 />
                 <AnalysisCard 
                     label="Avg Trip Value" 
-                    value="$18.50" 
-                    trend="+2.3%" 
+                    value="N/A"
+                    trend="N/A"
                     trendUp={true}
                     icon={<TrendingUp size={20} className="text-blue-500" />} 
                 />
                 <AnalysisCard 
                     label="Customer NPS" 
-                    value="72" 
-                    trend="+4" 
+                    value="N/A"
+                    trend="N/A"
                     trendUp={true}
                     icon={<Star size={20} className="text-blue-500" />} 
                 />

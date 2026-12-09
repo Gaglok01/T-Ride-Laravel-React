@@ -4,6 +4,9 @@ import { DollarSign, Plus, Edit, Package, Car, Zap, Truck } from "lucide-react"
 import { Button, IconButton } from "@/components/ui/button"
 import axios from "@/lib/axios"
 import { Modal, ModalButton, ModalError, ModalInput, ModalSelect } from "@/components/ui/modal"
+import pricingRuleService, { PricingRule } from "@/services/pricingRuleService"
+import { PricingRuleModal } from "@/components/admin/pricing-rules/PricingRuleModal"
+import { PricingRuleTable } from "@/components/admin/pricing-rules/PricingRuleTable"
 
 // ==================== INTERFACES ====================
 
@@ -63,7 +66,11 @@ interface SurgeRule {
 // ==================== MAIN COMPONENT ====================
 
 export default function PricingPage() {
-    const [activeTab, setActiveTab] = useState("Ride Pricing")
+    const [activeTab, setActiveTab] = useState("Pricing Rules")
+    const [pricingRules, setPricingRules] = useState<PricingRule[]>([])
+    const [pricingRulesLoading, setPricingRulesLoading] = useState(false)
+    const [isPricingRuleModalOpen, setIsPricingRuleModalOpen] = useState(false)
+    const [editingPricingRule, setEditingPricingRule] = useState<PricingRule | null>(null)
     const [loading, setLoading] = useState(true)
 
     // Data states
@@ -85,7 +92,7 @@ export default function PricingPage() {
     const [isSurgeModalOpen, setIsSurgeModalOpen] = useState(false)
     const [editingSurge, setEditingSurge] = useState<SurgeRule | null>(null)
 
-    const tabs = ["Ride Pricing", "Courier Pricing", "Delivery Fees", "Surge Rules"]
+    const tabs = ["Pricing Rules", "Ride Pricing", "Courier Pricing", "Delivery Fees", "Surge Rules"]
 
     useEffect(() => {
         fetchAllData()
@@ -105,6 +112,7 @@ export default function PricingPage() {
             if (packagesRes.data.status) setPackagePricing(packagesRes.data.data)
             if (feesRes.data.status) setDeliveryFees(feesRes.data.data)
             if (surgeRes.data.status) setSurgeRules(surgeRes.data.data)
+            await fetchPricingRules()
         } catch (error) {
             console.error("Failed to fetch pricing data:", error)
         } finally {
@@ -114,6 +122,10 @@ export default function PricingPage() {
 
     const openAddModal = () => {
         switch (activeTab) {
+            case "Pricing Rules":
+                setEditingPricingRule(null)
+                setIsPricingRuleModalOpen(true)
+                break
             case "Ride Pricing":
                 setEditingZone(null)
                 setIsZoneModalOpen(true)
@@ -141,7 +153,8 @@ export default function PricingPage() {
                 <div className="w-full sm:w-auto">
                     <Button onClick={openAddModal} className="w-full sm:w-auto justify-center">
                         <Plus size={18} className="mr-2" />
-                        {activeTab === "Ride Pricing" ? "Add Pricing Zone" : 
+                        {activeTab === "Pricing Rules" ? "New Pricing Rule" :
+                        activeTab === "Ride Pricing" ? "Add Pricing Override" : 
                         activeTab === "Courier Pricing" ? "Add Package" :
                         activeTab === "Delivery Fees" ? "Add Delivery Fee" : "Add Surge Rule"}
                     </Button>
@@ -169,6 +182,22 @@ export default function PricingPage() {
                 </div>
             ) : (
                 <>
+                    {activeTab === "Pricing Rules" && (
+                        <PricingRuleTable
+                            pricingRules={pricingRules}
+                            loading={pricingRulesLoading}
+                            onEdit={(rule) => {
+                                setEditingPricingRule(rule)
+                                setIsPricingRuleModalOpen(true)
+                            }}
+                            onDelete={async (rule) => {
+                                if (!confirm(`Delete pricing rule "${rule.name}"?`)) return
+                                await pricingRuleService.deletePricingRule(rule.id)
+                                setPricingRules(pricingRules.filter(r => r.id !== rule.id))
+                            }}
+                        />
+                    )}
+
                     {activeTab === "Ride Pricing" && (
                         <RidePricingTab 
                             zones={pricingZones} 
@@ -236,6 +265,24 @@ export default function PricingPage() {
                 onClose={() => setIsSurgeModalOpen(false)}
                 initialData={editingSurge}
                 onSave={fetchAllData}
+            />
+            <PricingRuleModal
+                isOpen={isPricingRuleModalOpen}
+                onClose={() => {
+                    setIsPricingRuleModalOpen(false)
+                    setEditingPricingRule(null)
+                }}
+                initialData={editingPricingRule}
+                onSave={async (data) => {
+                    if (editingPricingRule) {
+                        const updated = await pricingRuleService.updatePricingRule(editingPricingRule.id, data)
+                        setPricingRules(pricingRules.map(r => r.id === editingPricingRule.id ? updated : r))
+                    } else {
+                        const created = await pricingRuleService.createPricingRule(data)
+                        setPricingRules([created, ...pricingRules])
+                    }
+                    setEditingPricingRule(null)
+                }}
             />
         </AdminLayout>
     )
@@ -308,6 +355,7 @@ function RidePricingTab({ zones, onEdit, onRefresh }: { zones: PricingZone[], on
 }
 
 function PriceItem({ label, value }: { label: string, value: string }) {
+
     return (
         <div className="bg-tride-hover rounded-xl p-4">
             <p className="text-xs text-tride-text-muted mb-1">{label}</p>
@@ -358,6 +406,7 @@ function CourierPricingTab({ packages, onEdit, onRefresh }: { packages: PackageP
 // ==================== DELIVERY FEES TAB ====================
 
 function DeliveryFeesTab({ fees, onEdit, onRefresh }: { fees: DeliveryFee[], onEdit: (fee: DeliveryFee) => void, onRefresh: () => void }) {
+
     return (
         <div className="bg-tride-card border border-tride-border rounded-3xl overflow-hidden shadow-sm">
             <div className="overflow-x-auto">

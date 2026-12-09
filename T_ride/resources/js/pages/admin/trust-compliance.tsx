@@ -254,9 +254,15 @@ export default function TrustCompliancePage() {
                                                  <td className="px-6 py-4">
                                                     <div className="flex justify-center">
                                                         <span className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap inline-flex items-center justify-center min-w-[124px] ${
-                                                            row.status === 'Compliant' ? 'bg-blue-600 text-white shadow-sm' : 
-                                                            row.status === 'Warning' ? 'bg-yellow-500/20 text-yellow-500 border border-yellow-500/20' :
-                                                            'bg-red-600 text-white shadow-sm'
+                                                            row.status === 'Compliant'
+                                                                ? 'bg-blue-600 text-white shadow-sm'
+                                                                : row.status === 'Admin Override'
+                                                                    ? 'bg-purple-500/20 text-purple-500 border border-purple-500/20'
+                                                                    : row.status === 'Warning'
+                                                                        ? 'bg-yellow-500/20 text-yellow-500 border border-yellow-500/20'
+                                                                        : row.status === 'Pending'
+                                                                            ? 'bg-orange-500/20 text-orange-500 border border-orange-500/20'
+                                                                            : 'bg-red-600 text-white shadow-sm'
                                                         }`}>
                                                             {row.status}
                                                         </span>
@@ -475,10 +481,27 @@ function Switch({ checked, onCheckedChange }: { checked: boolean, onCheckedChang
 }
 
 function StatusBadge({ status }: { status: string }) {
-    let styles = "bg-tride-hover/50 text-tride-text-muted"
-    if (status === "Valid" || status === "Cleared") styles = "bg-blue-500/10 text-blue-500 border-blue-500/20"
-    if (status === "Expired") styles = "bg-red-500/10 text-red-500 border-red-500/20"
-    if (status === "Expiring") styles = "bg-yellow-500/10 text-yellow-500 border-yellow-500/20"
+    let styles = "bg-tride-hover/50 text-tride-text-muted border-tride-border"
+
+    if (status === "Valid" || status === "Cleared" || status === "Approved" || status === "Verified") {
+        styles = "bg-blue-500/10 text-blue-500 border-blue-500/20"
+    }
+
+    if (status === "Pending" || status === "Pending Review" || status === "Not Started") {
+        styles = "bg-yellow-500/10 text-yellow-500 border-yellow-500/20"
+    }
+
+    if (status === "Missing") {
+        styles = "bg-orange-500/10 text-orange-500 border-orange-500/20"
+    }
+
+    if (status === "Rejected" || status === "Expired" || status === "Failed") {
+        styles = "bg-red-500/10 text-red-500 border-red-500/20"
+    }
+
+    if (status === "Expiring") {
+        styles = "bg-yellow-500/10 text-yellow-500 border-yellow-500/20"
+    }
 
     return (
         <span className={`px-3 py-1 text-[10px] font-bold rounded-full border ${styles} uppercase tracking-wider`}>

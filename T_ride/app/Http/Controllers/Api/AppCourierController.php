@@ -2,10 +2,13 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Helpers\ActivityLogger;
+
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\Ride;
 use App\Models\PricingZone;
+use App\Models\ServiceZone;
 use App\Models\Type;
 use App\Models\Driver;
 use Illuminate\Support\Facades\Auth;
@@ -13,6 +16,8 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Storage;
+use App\Services\Pricing\PricingEngineService;
+use App\Services\Courier\CourierBookingService;
 
 class AppCourierController extends Controller
 {
@@ -26,67 +31,71 @@ class AppCourierController extends Controller
             'pickup_lng' => 'required|numeric',
             'dropoff_lat' => 'required|numeric',
             'dropoff_lng' => 'required|numeric',
-            'package_size' => 'nullable|string', // Optional filter
+            'package_size' => 'nullable|string',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['status' => false, 'message' => $validator->errors()->first()], 422);
+            return response()->json([
+                'status' => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
         }
 
-        $distance = $this->calculateDistance(
-            $request->pickup_lat,
-            $request->pickup_lng,
-            $request->dropoff_lat,
-            $request->dropoff_lng
+        $result = app(CourierBookingService::class)->estimate(
+            $request->only([
+                'pickup_lat',
+                'pickup_lng',
+                'dropoff_lat',
+                'dropoff_lng',
+                'package_size',
+            ])
         );
 
-        $zone = PricingZone::with('vehicleMultipliers')->first();
-
-        // Retrieve courier types
-        $courierTypes = Type::where('status', 'active')
-            ->where('service_type', 'courier')
-            ->get();
-
-        if ($courierTypes->isEmpty()) {
-            return response()->json(['status' => false, 'message' => 'No courier services available'], 404);
-        }
-
-        $estimates = [];
-        $baseFare = $zone ? $zone->base_fare : 10; // Default fallback
-        $perKm = $zone ? $zone->per_km : 2;       // Default fallback
-        $minFare = $zone ? $zone->min_fare : 15;  // Default fallback
-
-        foreach ($courierTypes as $type) {
-            $multiplier = 1;
-            if ($zone && $zone->vehicleMultipliers) {
-                $multiplierObj = $zone->vehicleMultipliers->where('vehicle_type', $type->type_name)->first();
-                $multiplier = $multiplierObj ? $multiplierObj->multiplier : 1;
-            }
-
-            $fare = $baseFare + ($distance * $perKm);
-            $fare = $fare * $multiplier;
-
-            if ($fare < $minFare) {
-                $fare = $minFare;
-            }
-
-            $estimates[] = [
-                'type_id' => $type->id,
-                'name' => $type->type_name,
-                'description' => $type->description ?? 'Fast and reliable delivery',
-                'image' => $type->photo ? asset('storage/' . $type->photo) : null,
-                'fare' => round($fare, 2),
-                'distance' => round($distance, 2),
-                'eta' => rand(10, 30) . ' mins', // Courier might take longer
-                'capacity' => $type->capacity ? $type->capacity . ' kg' : 'Standard',
-                'max_weight' => $type->max_weight ? $type->max_weight . ' kg' : null
-            ];
+        if (!($result['ok'] ?? false)) {
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    $result['message']
+                    ?? 'Unable to estimate courier delivery.',
+            ], $result['http'] ?? 422);
         }
 
         return response()->json([
             'status' => true,
-            'data' => $estimates
+            'data' => $result['data'] ?? [],
         ]);
+    }
+
+
+    private function findServiceZoneForPoint(float $lat, float $lng): ?ServiceZone
+    {
+        $zones = ServiceZone::with('city')
+            ->where('status', 'active')
+            ->whereNotNull('center_lat')
+            ->whereNotNull('center_lng')
+            ->get();
+
+        $matched = null;
+
+        foreach ($zones as $zone) {
+            $radius = (float) ($zone->radius_meters ?: $zone->dispatch_radius_meters ?: 0);
+            if ($radius <= 0) continue;
+
+            $meters = $this->calculateDistance(
+                $lat,
+                $lng,
+                (float) $zone->center_lat,
+                (float) $zone->center_lng
+            ) * 1000;
+
+            if ($meters <= $radius) {
+                if (!$matched || $meters < $matched['meters']) {
+                    $matched = ['zone' => $zone, 'meters' => $meters];
+                }
+            }
+        }
+
+        return $matched['zone'] ?? null;
     }
 
     /**
@@ -156,93 +165,93 @@ class AppCourierController extends Controller
     public function requestCourier(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            // Sender & Receiver
             'sender_pickup_address' => 'required|string',
             'sender_pickup_lat' => 'required|numeric',
             'sender_pickup_lng' => 'required|numeric',
             'sender_phone' => 'nullable|string',
+
             'receiver_name' => 'required|string',
             'receiver_phone' => 'required|string',
+
             'receiver_dropoff_address' => 'required|string',
             'receiver_dropoff_lat' => 'required|numeric',
             'receiver_dropoff_lng' => 'required|numeric',
-            
-            // Package Details
-            'package_size' => 'required|string', // small, medium, large
+
+            'package_size' => 'required|string',
             'package_weight' => 'nullable|numeric',
-            'package_photo' => 'nullable|string', // URL or path
-            'package_description' => 'nullable|string', // Using pickup_instructions for description or creating new column? Let's use pickup_instructions or comment
-            
-            // Ride Details
+            'package_photo' => 'nullable|string',
+            'package_description' => 'nullable|string',
+
             'vehicle_type_id' => 'required|exists:types,id',
-            'estimated_fare' => 'required|numeric',
+
+            // Retained only for mobile backward compatibility.
+            // CourierBookingService does NOT trust this client fare.
+            'estimated_fare' => 'nullable|numeric',
+
             'payment_method' => 'required|in:Cash,Wallet,Card',
-            
-            // Instructions
+
             'pickup_instructions' => 'nullable|string',
             'dropoff_instructions' => 'nullable|string',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['status' => false, 'message' => $validator->errors()->first()], 422);
+            return response()->json([
+                'status' => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
         }
 
-        // Create the ride/delivery request
-        $ride = Ride::create([
-            'ride_custom_id' => 'DEL-' . strtoupper(Str::random(8)),
-            'rider_id' => Auth::id(),
-            'service_type' => 'courier',
-            'status' => 'searching',
-            
-            // Locations
-            'pickup_address' => $request->sender_pickup_address,
-            'pickup_lat' => $request->sender_pickup_lat,
-            'pickup_lng' => $request->sender_pickup_lng,
-            'dropoff_address' => $request->receiver_dropoff_address,
-            'dropoff_lat' => $request->receiver_dropoff_lat,
-            'dropoff_lng' => $request->receiver_dropoff_lng,
-            
-            // Courier Specifics
-            'receiver_name' => $request->receiver_name,
-            'receiver_phone' => $request->receiver_phone,
-            'package_size' => $request->package_size,
-            'package_weight' => $request->package_weight,
-            'package_photo' => $request->package_photo,
-            'pickup_instructions' => $request->pickup_instructions,
-            'dropoff_instructions' => $request->dropoff_instructions,
-            
-            // Payment & Vehicle
-            'vehicle_type_id' => $request->vehicle_type_id,
-            'fare' => $request->estimated_fare,
-            'payment_method' => $request->payment_method,
-            'payment_status' => 'pending',
-        ]);
+        $user = $request->user();
 
-        try {
-            app(\App\Services\FirestoreRideSyncService::class)->sync($ride, 'searching');
-        } catch (\Throwable $e) {
-            \Log::error('Firestore courier searching sync failed', [
-                'ride_id' => $ride->id,
-                'error' => $e->getMessage(),
-            ]);
+        if (!$user) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Unauthenticated',
+            ], 401);
         }
 
-        try {
-            app(\App\Http\Controllers\Api\DispatchController::class)->autoAssign(
-                new Request(['dry_run' => false])
-            );
-        } catch (\Throwable $e) {
-            \Log::error('Auto dispatch after courier request failed', [
-                'ride_id' => $ride->id,
-                'error' => $e->getMessage(),
-            ]);
+        $result = app(CourierBookingService::class)->book(
+            $user,
+            $request->only([
+                'sender_pickup_address',
+                'sender_pickup_lat',
+                'sender_pickup_lng',
+                'sender_phone',
+
+                'receiver_name',
+                'receiver_phone',
+
+                'receiver_dropoff_address',
+                'receiver_dropoff_lat',
+                'receiver_dropoff_lng',
+
+                'package_size',
+                'package_weight',
+                'package_photo',
+                'package_description',
+
+                'vehicle_type_id',
+                'payment_method',
+
+                'pickup_instructions',
+                'dropoff_instructions',
+            ])
+        );
+
+        if (!($result['ok'] ?? false)) {
+            return response()->json([
+                'status' => false,
+                'message' =>
+                    $result['message']
+                    ?? 'Unable to create courier request.',
+            ], $result['http'] ?? 422);
         }
 
         return response()->json([
             'status' => true,
-            'message' => 'Courier request created successfully',
-            'data' => $ride
-        ]);
+            'message' => $result['message'],
+            'data' => $result['data'],
+        ], $result['http'] ?? 200);
     }
 
     /**
@@ -292,6 +301,23 @@ class AppCourierController extends Controller
     /**
      * Calculate distance helper
      */
+
+    private function courierVehicleCategory(?Type $type): string
+    {
+        if (!$type) {
+            return 'standard';
+        }
+
+        return match (strtolower(trim($type->type_name))) {
+            'courier' => 'standard',
+            'bike courier' => 'bike',
+            'car courier' => 'car',
+            'van courier' => 'van',
+            'cargo courier' => 'cargo',
+            default => 'standard',
+        };
+    }
+
     private function calculateDistance($lat1, $lon1, $lat2, $lon2)
     {
         $earth_radius = 6371;
@@ -348,6 +374,16 @@ class AppCourierController extends Controller
         }
 
         $ride->update(['status' => 'cancelled']);
+
+        ActivityLogger::log(
+            Auth::id(),
+            'Rider',
+            'COURIER_CANCELLED',
+            'Rider cancelled courier delivery #' . $ride->id,
+            $ride->id,
+            'Ride',
+            ['service_type' => 'courier', 'previous_status' => $ride->getOriginal('status')]
+        );
 
         return response()->json([
             'status' => true,

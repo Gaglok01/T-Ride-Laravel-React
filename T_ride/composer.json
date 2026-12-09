@@ -11,6 +11,7 @@
     "require": {
         "php": "^8.2",
         "aws/aws-sdk-php": "^3.382",
+        "google/apiclient": "^2.0",
         "google/cloud-firestore": "^2.1",
         "inertiajs/inertia-laravel": "^2.0",
         "kreait/firebase-php": "^8.2",
@@ -20,6 +21,7 @@
         "laravel/sanctum": "^4.0",
         "laravel/tinker": "^2.10.1",
         "laravel/wayfinder": "^0.1.9",
+        "phpoffice/phpspreadsheet": "^5.10",
         "spatie/laravel-permission": "^6.24",
         "stripe/stripe-php": "^19.2",
         "twilio/sdk": "^8.10"

@@ -3,29 +3,29 @@
 namespace App\Http\Controllers\Api;
 
 use App\Helpers\ActivityLogger;
-
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
-use App\Models\Ride;
-use App\Models\DriverReview;
-use App\Services\FirestoreRideSyncService;
-use App\Models\Driver;
 use App\Models\DispatchAttempt;
 use App\Models\DispatchSetting;
-use App\Models\PlatformCommissionSetting;
-use App\Models\WalletTransaction;
+use App\Models\DocumentQueueItem;
+use App\Models\Driver;
 use App\Models\DriverChallenge;
 use App\Models\DriverChallengeParticipant;
+use App\Models\DriverJobQueue;
+use App\Models\DriverReview;
+use App\Models\PlatformCommissionSetting;
+use App\Models\Ride;
 use App\Models\ServiceZone;
-use App\Models\DocumentQueueItem;
 use App\Models\User;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Facades\Storage;
-use Carbon\Carbon;
+use App\Models\WalletTransaction;
 use App\Services\DocumentParserService;
 use App\Services\DriverEligibilityService;
+use App\Services\DriverOnboardingCompletionService;
 use App\Services\FaceDetectionService;
+use App\Services\FirestoreRideSyncService;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Validator;
 
 class AppDriverController extends Controller
 {
@@ -50,14 +50,14 @@ class AppDriverController extends Controller
         $driver = Driver::updateOrCreate(
             ['user_id' => Auth::id()],
             [
-                'driver_id' => 'DRV-' . strtoupper(substr(md5(Auth::id()), 0, 8)),
+                'driver_id' => 'DRV-'.strtoupper(substr(md5(Auth::id()), 0, 8)),
                 'name' => $request->name,
                 'address' => $request->address,
                 'region' => $request->region,
                 'city' => $request->city,
                 'type_id' => $request->type_id,
                 'vehicle_model' => $request->vehicle_model,
-                'account_status' => 'pending'
+                'account_status' => 'pending',
             ]
         );
 
@@ -66,10 +66,38 @@ class AppDriverController extends Controller
         $user->driver_id = $driver->driver_id;
         $user->save();
 
+        /*
+         * Mark only the basic Driver Profile Setup step as completed.
+         * Documents, background check and face verification remain
+         * separate compliance/eligibility requirements.
+         */
+        $application = \App\Models\PartnerApplication::query()
+            ->where('type', 'driver')
+            ->where('status', 'approved')
+            ->where('user_id', $user->id)
+            ->latest()
+            ->first();
+
+        if ($application) {
+            $metadata = $application->metadata ?? [];
+            $onboarding = $metadata['onboarding'] ?? [];
+
+            $onboarding['driver_profile_setup_required'] = false;
+            $onboarding['driver_profile_setup_completed'] = true;
+            $onboarding['driver_profile_setup_completed_at'] =
+                now()->toIso8601String();
+
+            $metadata['onboarding'] = $onboarding;
+
+            $application->metadata = $metadata;
+            $application->save();
+        }
+
         return response()->json([
             'status' => true,
             'message' => 'Profile setup successfully, please upload documents',
-            'data' => $driver
+            'data' => $driver,
+            'next' => 'driver_documents',
         ]);
     }
 
@@ -80,7 +108,7 @@ class AppDriverController extends Controller
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver profile not found'], 404);
         }
 
@@ -102,6 +130,7 @@ class AppDriverController extends Controller
         $docs = $driver->documents ?? [];
 
         $fileFields = ['image', 'cnic_front', 'cnic_back', 'license_front', 'license_back', 'vehicle_registration', 'vehicle_photo', 'insurance'];
+        $uploadedDocuments = [];
 
         foreach ($fileFields as $field) {
             if ($request->hasFile($field)) {
@@ -111,15 +140,12 @@ class AppDriverController extends Controller
                     ->first();
 
                 if ($existingQueueItem && in_array($existingQueueItem->status, [
-                    'pending',
-                    'pending_review',
-                    'manual_review',
                     'approved',
                     'verified',
                 ])) {
                     return response()->json([
                         'status' => false,
-                        'message' => ucfirst(str_replace('_', ' ', $field)) . ' has already been submitted and cannot be changed from the app.',
+                        'message' => ucfirst(str_replace('_', ' ', $field)).' is already approved and cannot be changed from the app.',
                         'document_type' => $field,
                         'document_status' => $existingQueueItem->status,
                     ], 409);
@@ -127,38 +153,46 @@ class AppDriverController extends Controller
 
                 $path = $request->file($field)->store('driver_docs', 'public');
 
-                if ($field === 'image') {
-                    $driver->image = $path;
-                } else {
+                if ($field !== 'image') {
                     $docs[$field] = $path;
                 }
 
                 // Auto parse uploaded documents and decide review status.
-                $parser = new DocumentParserService();
+                $parser = new DocumentParserService;
 
                 $ocrText = '';
                 $parsed = [];
-                $autoStatus = 'pending_review';
+                $autoStatus = 'pending';
                 $rejectionReason = null;
 
                 if ($field === 'image') {
-                    $face = (new FaceDetectionService())->analyzeProfilePhoto($path);
-                    $autoStatus = $face['status'] ?? 'pending_review';
+                    $face = (new FaceDetectionService)->analyzeProfilePhoto($path);
+                    $autoStatus = $face['status'] ?? 'pending';
                     $rejectionReason = $face['reason'] ?? null;
                     $parsed = [
                         '_face_detection' => $face,
                     ];
-                } else {
-                    $ocrText = $parser->extractTextFromStoragePath($path);
-                    $parsed = $parser->parseText($ocrText);
 
-                    if (!empty($parsed['_document_rejected'])) {
+                    if (($face['status'] ?? null) === 'rejected') {
                         $autoStatus = 'rejected';
-                        $rejectionReason = $parsed['_rejection_reason'] ?? 'Invalid document';
-                    } elseif (!empty($parsed)) {
+                        $rejectionReason = $face['reason'] ?? 'Profile photo could not be verified. Please upload a clear face photo.';
+                    } elseif (($face['status'] ?? null) === 'approved') {
                         $autoStatus = 'approved';
                     } else {
                         $autoStatus = 'pending_review';
+                        $rejectionReason = $face['reason'] ?? 'Face verification needs manual review.';
+                    }
+                } else {
+                    $ocrText = $parser->extractTextFromStoragePath($path);
+                    $parsed = $parser->parseText($ocrText, $field);
+
+                    if (! empty($parsed['_document_rejected'])) {
+                        $autoStatus = 'rejected';
+                        $rejectionReason = $parsed['_rejection_reason'] ?? 'Invalid document';
+                    } elseif (! empty($parsed)) {
+                        $autoStatus = 'approved';
+                    } else {
+                        $autoStatus = 'pending';
                     }
                 }
 
@@ -175,9 +209,14 @@ class AppDriverController extends Controller
                     ]
                 );
 
-                if (!empty($parsed) && empty($parsed['_document_rejected'])) {
-                    $driver->forceFill($parsed);
+                $uploadedDocuments[$field] = [
+                    'document_type' => $field,
+                    'status' => $autoStatus,
+                    'rejection_reason' => $rejectionReason,
+                    'file_path' => $path,
+                ];
 
+                if (! empty($parsed) && empty($parsed['_document_rejected'])) {
                     $existingParsed = $driver->parsed_documents ?? [];
                     $existingParsed[$field] = array_merge($parsed, [
                         '_ocr_status' => $autoStatus,
@@ -185,6 +224,15 @@ class AppDriverController extends Controller
                     ]);
 
                     $driver->parsed_documents = $existingParsed;
+
+                    if ($field === 'image' && $autoStatus === 'approved') {
+                        $driver->image = $path;
+                    }
+
+                    if ($field !== 'image') {
+                        $driver->forceFill($parsed);
+                    }
+
                     $driver->save();
 
                     $driver->eligible_products = app(DriverEligibilityService::class)->calculate($driver);
@@ -193,16 +241,75 @@ class AppDriverController extends Controller
             }
         }
 
+        $identityVerification = null;
+
+        $currentDocs = $docs ?: ($driver->documents ?? []);
+        $selfiePath = $driver->image ?: null;
+        $licensePath = $currentDocs['license_front'] ?? null;
+
+        if ($selfiePath && $licensePath) {
+            $identityVerification = (new FaceDetectionService)->compareDriverIdentity($selfiePath, $licensePath);
+
+            $faceStatus = $identityVerification['status'] ?? 'pending_review';
+            $faceScore = $identityVerification['score'] ?? null;
+            $faceReason = $identityVerification['reason'] ?? null;
+
+            $driver->forceFill([
+                'face_match_score' => $faceScore,
+                'face_verification_status' => $faceStatus,
+                'face_verification_reason' => $faceReason,
+                'face_verified_at' => $faceStatus === 'approved' ? now() : null,
+            ])->save();
+
+            DocumentQueueItem::updateOrCreate(
+                [
+                    'driver_id' => $driver->id,
+                    'document_type' => 'image',
+                ],
+                [
+                    'file_path' => $selfiePath,
+                    'city' => $driver->city ?? null,
+                    'status' => $faceStatus,
+                    'rejection_reason' => $faceReason,
+                ]
+            );
+
+            $existingParsed = $driver->parsed_documents ?? [];
+            $existingParsed['image']['_identity_verification'] = $identityVerification;
+            $driver->parsed_documents = $existingParsed;
+            $driver->save();
+        }
+
         $driver->update([
             'documents' => $docs,
             'image' => $driver->image,
-            'account_status' => $driver->account_status
+            'account_status' => $driver->account_status,
         ]);
+
+        $onboardingStatus = app(DriverOnboardingCompletionService::class)
+            ->evaluate($driver->fresh());
+
+        $responseMessage = 'Documents uploaded successfully';
+
+        if ($identityVerification) {
+            $faceStatus = $identityVerification['status'] ?? 'pending_review';
+
+            if ($faceStatus === 'approved') {
+                $responseMessage = 'Identity verified successfully.';
+            } elseif ($faceStatus === 'pending_review') {
+                $responseMessage = 'Your identity verification needs manual review.';
+            } elseif ($faceStatus === 'rejected') {
+                $responseMessage = $identityVerification['reason'] ?? 'Identity verification failed. Please retake your selfie and upload a clear driver license photo.';
+            }
+        }
 
         return response()->json([
             'status' => true,
-            'message' => 'Documents uploaded successfully',
-            'data' => $driver
+            'message' => $responseMessage,
+            'uploaded_documents' => $uploadedDocuments,
+            'identity_verification' => $identityVerification,
+            'onboarding_status' => $onboardingStatus,
+            'data' => $driver->fresh(),
         ]);
     }
 
@@ -213,13 +320,40 @@ class AppDriverController extends Controller
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver profile not found'], 404);
         }
+
+        $requiredDocumentTypes = [
+            'license_front',
+            'license_back',
+            'insurance',
+            'vehicle_registration',
+            'image',
+        ];
+
+        $approvedRequiredDocuments = DocumentQueueItem::where('driver_id', $driver->id)
+            ->whereIn('document_type', $requiredDocumentTypes)
+            ->where('status', 'approved')
+            ->distinct('document_type')
+            ->count('document_type');
+
+        $requiredDocsApproved = $approvedRequiredDocuments >= count($requiredDocumentTypes);
+
+        $backgroundCheckApproved = in_array(
+            $driver->background_check_status,
+            ['approved', 'clear'],
+            true
+        );
+
+        $faceApproved = $driver->face_verification_status === 'approved';
 
         $canDrive = (bool) $driver->admin_override || (
             $driver->account_status === 'approved'
             && $driver->status === 'Active'
+            && $requiredDocsApproved
+            && $backgroundCheckApproved
+            && $faceApproved
         );
 
         return response()->json([
@@ -228,13 +362,22 @@ class AppDriverController extends Controller
             'account_status' => $driver->account_status,
             'driver_status' => $driver->status,
             'background_check_status' => $driver->background_check_status,
-            'is_online' => (bool)$driver->is_online,
+            'face_verification_status' => $driver->face_verification_status,
+            'face_match_score' => $driver->face_match_score,
+            'face_verification_reason' => $driver->face_verification_reason,
+            'is_online' => (bool) $driver->is_online,
             'data' => [
                 'id' => $driver->id,
                 'account_status' => $driver->account_status,
                 'driver_status' => $driver->status,
                 'background_check_status' => $driver->background_check_status,
-                'is_online' => (bool)$driver->is_online,
+                'face_verification_status' => $driver->face_verification_status,
+                'face_match_score' => $driver->face_match_score,
+                'face_verification_reason' => $driver->face_verification_reason,
+                'documents_approved' => $requiredDocsApproved,
+                'background_check_approved' => $backgroundCheckApproved,
+                'face_approved' => $faceApproved,
+                'is_online' => (bool) $driver->is_online,
                 'can_drive' => $canDrive,
             ],
         ]);
@@ -247,7 +390,7 @@ class AppDriverController extends Controller
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver profile not found'], 404);
         }
 
@@ -271,23 +414,33 @@ class AppDriverController extends Controller
 
         $requiredDocsApproved = $approvedRequiredDocuments >= count($requiredDocumentTypes);
 
-        $backgroundCheckApproved = in_array($driver->background_check_status, [
-            'approved',
-            'clear',
-            'completed',
-        ]);
+        $documentStatuses = DocumentQueueItem::where('driver_id', $driver->id)
+            ->whereIn('document_type', [
+                'vehicle_registration',
+                'insurance',
+            ])
+            ->pluck('status', 'document_type')
+            ->toArray();
 
-        $adminOverride = $driver->account_status === 'approved'
-            && $driver->status === 'Active';
+        $backgroundCheckApproved = in_array(
+            $driver->background_check_status,
+            ['approved', 'clear'],
+            true
+        );
+
+        $adminOverride = (bool) $driver->admin_override;
+
+        $faceApproved = $driver->face_verification_status === 'approved';
 
         $canDrive = $adminOverride || (
             $driver->account_status === 'approved'
             && $driver->status === 'Active'
             && $requiredDocsApproved
             && $backgroundCheckApproved
+            && $faceApproved
         );
 
-        if ($request->is_online && !$canDrive) {
+        if ($request->is_online && ! $canDrive) {
             $driver->update(['is_online' => false]);
 
             return response()->json([
@@ -298,6 +451,10 @@ class AppDriverController extends Controller
                     'driver_active' => $driver->status === 'Active',
                     'documents_approved' => $requiredDocsApproved,
                     'background_check_approved' => $backgroundCheckApproved,
+                    'face_approved' => $faceApproved,
+                    'face_verification_status' => $driver->face_verification_status,
+                    'face_match_score' => $driver->face_match_score,
+                    'face_verification_reason' => $driver->face_verification_reason,
                     'admin_override' => (bool) $driver->admin_override,
 
                     // T-Ride earning category eligibility
@@ -331,16 +488,15 @@ class AppDriverController extends Controller
             'message' => $request->is_online ? 'You are now online' : 'You are now offline',
             'account_status' => $driver->account_status,
             'driver_status' => $driver->status,
-            'is_online' => (bool)$driver->is_online,
+            'is_online' => (bool) $driver->is_online,
             'data' => [
                 'account_status' => $driver->account_status,
                 'driver_status' => $driver->status,
-                'is_online' => (bool)$driver->is_online,
+                'is_online' => (bool) $driver->is_online,
                 'can_drive' => $canDrive,
             ],
         ]);
     }
-
 
     public function getHeatMap()
     {
@@ -370,7 +526,6 @@ class AppDriverController extends Controller
         ]);
     }
 
-
     /**
      * Driver Dashboard Stats
      */
@@ -380,10 +535,10 @@ class AppDriverController extends Controller
             ->where('user_id', Auth::id())
             ->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json([
                 'status' => false,
-                'message' => 'Driver profile not found'
+                'message' => 'Driver profile not found',
             ], 404);
         }
 
@@ -462,20 +617,22 @@ class AppDriverController extends Controller
 
         $requiredDocsApproved = $approvedRequiredDocuments >= count($requiredDocumentTypes);
 
-        $backgroundCheckApproved = in_array($driver->background_check_status, [
-            'approved',
-            'clear',
-            'completed',
-        ]);
+        $backgroundCheckApproved = in_array(
+            $driver->background_check_status,
+            ['approved', 'clear'],
+            true
+        );
 
-        $adminOverride = $driver->account_status === 'approved'
-            && $driver->status === 'Active';
+        $adminOverride = (bool) $driver->admin_override;
+
+        $faceApproved = $driver->face_verification_status === 'approved';
 
         $canDrive = $adminOverride || (
             $driver->account_status === 'approved'
             && $driver->status === 'Active'
             && $requiredDocsApproved
             && $backgroundCheckApproved
+            && $faceApproved
         );
 
         $realRating = Ride::where('driver_id', $driver->id)
@@ -509,7 +666,7 @@ class AppDriverController extends Controller
                 'parsed_documents' => $driver->parsed_documents,
 
                 'profile_image' => $driver->image
-                    ? asset('storage/' . $driver->image)
+                    ? asset('storage/'.$driver->image)
                     : null,
 
                 'rating' => $driverRating,
@@ -557,6 +714,10 @@ class AppDriverController extends Controller
                     'driver_active' => $driver->status === 'Active',
                     'documents_approved' => $requiredDocsApproved,
                     'background_check_approved' => $backgroundCheckApproved,
+                    'face_approved' => $faceApproved,
+                    'face_verification_status' => $driver->face_verification_status,
+                    'face_match_score' => $driver->face_match_score,
+                    'face_verification_reason' => $driver->face_verification_reason,
                     'admin_override' => (bool) $driver->admin_override,
 
                     // T-Ride earning category eligibility
@@ -585,10 +746,58 @@ class AppDriverController extends Controller
                     'weekly' => $earningsWeekly,
                     'monthly' => $earningsMonthly,
                 ],
-            ]
+            ],
         ]);
     }
 
+    public function getEarningsHistory(Request $request)
+    {
+        $validated = $request->validate(['day' => 'sometimes|date_format:Y-m-d']);
+        $user = $request->user();
+
+        $account = \App\Models\WalletAccount::query()
+            ->where('user_id', $user->id)
+            ->where('account_type', \App\Models\WalletAccount::TYPE_DRIVER_EARNINGS)
+            ->where('currency', 'USD')
+            ->first();
+
+        if (! $account) {
+            return response()->json(['status' => true, 'data' => []])
+                ->header('Cache-Control', 'private, no-store');
+        }
+
+        $today = Carbon::today();
+        $firstDay = $today->copy()->startOfWeek(Carbon::MONDAY)->subWeeks(11);
+        $end = $today->copy()->addDay();
+
+        $credits = \Illuminate\Support\Facades\DB::table('wallet_transactions')
+            ->where('wallet_account_id', $account->id)
+            ->where('transaction_type', 'driver_earning')
+            ->where('type', 'credit');
+
+        if (isset($validated['day'])) {
+            $day = Carbon::createFromFormat('!Y-m-d', $validated['day']);
+            abort_if($day->lt($firstDay) || $day->gte($end), 422, 'Day outside history range.');
+
+            $rows = $credits
+                ->where('created_at', '>=', $day)
+                ->where('created_at', '<', $day->copy()->addDay())
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->get(['id', 'description', 'amount']);
+        } else {
+            $rows = $credits
+                ->where('created_at', '>=', $firstDay)
+                ->where('created_at', '<', $end)
+                ->selectRaw('DATE(created_at) AS day, SUM(amount) AS amount')
+                ->groupByRaw('DATE(created_at)')
+                ->orderByDesc('day')
+                ->get();
+        }
+
+        return response()->json(['status' => true, 'data' => $rows])
+            ->header('Cache-Control', 'private, no-store');
+    }
 
     public function getDispatchSettings()
     {
@@ -617,7 +826,7 @@ class AppDriverController extends Controller
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver || !$driver->is_online || $driver->account_status !== 'approved') {
+        if (! $driver || ! $driver->is_online || $driver->account_status !== 'approved') {
             return response()->json(['status' => false, 'message' => 'Driver not available to take rides']);
         }
 
@@ -633,16 +842,16 @@ class AppDriverController extends Controller
             ->toArray();
 
         $requests = Ride::where(function ($q) use ($driver, $pendingAttemptIds) {
-                $q->whereIn('id', $pendingAttemptIds)
-                  ->orWhere(function ($x) use ($driver) {
-                      $x->where('status', 'assigned')
+            $q->whereIn('id', $pendingAttemptIds)
+                ->orWhere(function ($x) use ($driver) {
+                    $x->where('status', 'assigned')
                         ->where('driver_id', $driver->id);
-                  });
-            })
+                });
+        })
             ->where(function ($q) use ($driver, $pendingAttemptIds) {
                 $q->whereIn('id', $pendingAttemptIds)
-                  ->orWhere('vehicle_type_id', $driver->type_id)
-                  ->orWhereNull('vehicle_type_id');
+                    ->orWhere('vehicle_type_id', $driver->type_id)
+                    ->orWhereNull('vehicle_type_id');
             })
             ->whereIn('status', ['searching', 'assigned'])
             ->with(['rider'])
@@ -657,13 +866,13 @@ class AppDriverController extends Controller
                     $decodedProducts = json_decode($eligibleProducts, true);
                     $eligibleProducts = is_array($decodedProducts) ? $decodedProducts : [];
                 }
-                if (!is_array($eligibleProducts)) {
+                if (! is_array($eligibleProducts)) {
                     $eligibleProducts = [];
                 }
 
                 $requiredProduct = $this->requiredProductForRide($ride);
 
-                if ($requiredProduct && !$this->driverCanServeProduct($eligibleProducts, $requiredProduct, $driver)) {
+                if ($requiredProduct && ! $this->driverCanServeProduct($eligibleProducts, $requiredProduct, $driver)) {
                     return null;
                 }
 
@@ -715,9 +924,100 @@ class AppDriverController extends Controller
             })
             ->values();
 
+        // Merge pending Delivery offers from delivery_orders.
+        $deliveryAttemptIds = DispatchAttempt::where('order_type', 'delivery')
+            ->where('driver_id', $driver->id)
+            ->where('status', 'pending')
+            ->pluck('order_id')
+            ->toArray();
+
+        $deliveryRequests = \App\Models\DeliveryOrder::whereIn('id', $deliveryAttemptIds)
+            ->whereIn('status', ['preparing', 'assigned'])
+            ->latest()
+            ->get()
+            ->map(function ($order) use ($driverLat, $driverLng, $driver) {
+                if (
+                    $order->pickup_lat === null ||
+                    $order->pickup_lng === null ||
+                    $order->delivery_lat === null ||
+                    $order->delivery_lng === null
+                ) {
+                    return null;
+                }
+
+                $pickupDistanceMiles = null;
+
+                if ($driverLat !== null && $driverLng !== null) {
+                    $pickupDistanceMiles = $this->calculateDistance(
+                        $driverLat,
+                        $driverLng,
+                        $order->pickup_lat,
+                        $order->pickup_lng
+                    );
+                }
+
+                $tripDistanceMiles = $this->calculateDistance(
+                    $order->pickup_lat,
+                    $order->pickup_lng,
+                    $order->delivery_lat,
+                    $order->delivery_lng
+                );
+
+                $attempt = DispatchAttempt::where('order_type', 'delivery')
+                    ->where('order_id', $order->id)
+                    ->where('driver_id', $driver->id)
+                    ->where('status', 'pending')
+                    ->latest()
+                    ->first();
+
+                return [
+                    'id' => $order->id,
+                    'order_type' => 'delivery',
+                    'service_type' => 'delivery',
+                    'dispatch_attempt_id' => $attempt?->id,
+                    'status' => $order->status,
+
+                    'pickup_address' => $order->pickup_address,
+                    'pickup_lat' => $order->pickup_lat,
+                    'pickup_lng' => $order->pickup_lng,
+
+                    'dropoff_address' => $order->delivery_address,
+                    'dropoff_lat' => $order->delivery_lat,
+                    'dropoff_lng' => $order->delivery_lng,
+
+                    'distance_miles' => round($tripDistanceMiles, 1),
+                    'pickup_distance_miles' => $pickupDistanceMiles === null
+                        ? null
+                        : round($pickupDistanceMiles, 1),
+
+                    'duration_minutes' => max(3, round($tripDistanceMiles * 2)),
+                    'estimated_fare' => round((float) $order->delivery_fee, 2),
+
+                    'rider_name' => $order->customer?->name ?? 'Customer',
+                    'customer_name' => $order->customer?->name ?? 'Customer',
+                    'vendor_name' => $order->vendor?->name,
+                    'delivery_instructions' => $order->delivery_instructions,
+                ];
+            })
+            ->filter(function ($order) use ($driverLat, $driverLng, $maxPickupMiles) {
+                if ($order === null) {
+                    return false;
+                }
+
+                if ($driverLat === null || $driverLng === null) {
+                    return false;
+                }
+
+                return $order['pickup_distance_miles'] !== null
+                    && $order['pickup_distance_miles'] <= $maxPickupMiles;
+            })
+            ->values();
+
+        $requests = $requests->concat($deliveryRequests)->values();
+
         return response()->json([
             'status' => true,
-            'data' => $requests
+            'data' => $requests,
         ]);
     }
 
@@ -726,22 +1026,22 @@ class AppDriverController extends Controller
         $eligibleProducts = array_values(array_unique(array_map('strval', $eligibleProducts)));
 
         if (in_array($requiredProduct, ['Courier', 'Delivery'], true)) {
-            if (!in_array($requiredProduct, $eligibleProducts, true)) {
+            if (! in_array($requiredProduct, $eligibleProducts, true)) {
                 return false;
             }
 
-            if ($requiredProduct === 'Courier' && $driver && !(bool) $driver->courier_enabled) {
+            if ($requiredProduct === 'Courier' && $driver && ! (bool) $driver->courier_enabled) {
                 return false;
             }
 
-            if ($requiredProduct === 'Delivery' && $driver && !(bool) $driver->delivery_enabled) {
+            if ($requiredProduct === 'Delivery' && $driver && ! (bool) $driver->delivery_enabled) {
                 return false;
             }
 
             return true;
         }
 
-        if ($driver && !(bool) $driver->bid_enabled) {
+        if ($driver && ! (bool) $driver->bid_enabled) {
             return false;
         }
 
@@ -772,7 +1072,7 @@ class AppDriverController extends Controller
     {
         $typeName = optional($ride->vehicleType)->type_name;
 
-        if (!$typeName && !empty($ride->vehicle_type_id)) {
+        if (! $typeName && ! empty($ride->vehicle_type_id)) {
             $type = \App\Models\Type::find($ride->vehicle_type_id);
             $typeName = $type?->type_name;
         }
@@ -818,19 +1118,19 @@ class AppDriverController extends Controller
 
         $ride = Ride::find($id);
 
-        if (!$ride || !in_array($ride->status, ['searching', 'assigned'], true)) {
+        if (! $ride || ! in_array($ride->status, ['searching', 'assigned'], true)) {
             return response()->json(['status' => false, 'message' => 'Ride is no longer available'], 404);
         }
 
         $driver = Driver::where('user_id', Auth::id())->first();
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
         }
 
         if ($ride->status === 'assigned' && (int) $ride->driver_id !== (int) $driver->id) {
             return response()->json([
                 'status' => false,
-                'message' => 'This ride is assigned to another driver'
+                'message' => 'This ride is assigned to another driver',
             ], 403);
         }
 
@@ -842,9 +1142,75 @@ class AppDriverController extends Controller
             ->first();
 
         if ($request->action === 'accept') {
+            $activeRide = Ride::where('driver_id', $driver->id)
+                ->whereIn('status', ['accepted', 'arrived', 'in_progress'])
+                ->where('id', '!=', $ride->id)
+                ->first();
+
+            if ($activeRide) {
+                $existingQueuedJob = DriverJobQueue::where('driver_id', $driver->id)
+                    ->where('ride_id', $ride->id)
+                    ->whereIn('status', ['pending', 'accepted'])
+                    ->first();
+
+                if (! $existingQueuedJob) {
+                    $nextPosition = (int) DriverJobQueue::where('driver_id', $driver->id)
+                        ->whereIn('status', ['pending', 'accepted'])
+                        ->max('position');
+
+                    $existingQueuedJob = DriverJobQueue::create([
+                        'driver_id' => $driver->id,
+                        'ride_id' => $ride->id,
+                        'order_type' => 'ride',
+                        'status' => 'accepted',
+                        'position' => max(1, $nextPosition + 1),
+                        'offered_at' => now(),
+                        'responded_at' => now(),
+                    ]);
+                } else {
+                    $existingQueuedJob->update([
+                        'status' => 'accepted',
+                        'responded_at' => now(),
+                    ]);
+                }
+
+                $ride->update([
+                    'driver_id' => $driver->id,
+                    'status' => 'assigned',
+                ]);
+
+                if ($attempt) {
+                    $attempt->update([
+                        'status' => 'accepted',
+                        'responded_at' => now(),
+                    ]);
+                }
+
+                ActivityLogger::log(
+                    Auth::id(),
+                    'Driver',
+                    'RIDE_QUEUED_AFTER_ACTIVE_TRIP',
+                    'Driver queued ride #'.$ride->id.' after active ride #'.$activeRide->id,
+                    $ride->id,
+                    'Ride',
+                    [
+                        'driver_id' => $driver->id,
+                        'active_ride_id' => $activeRide->id,
+                        'queued_job_id' => $existingQueuedJob->id,
+                    ]
+                );
+
+                return response()->json([
+                    'status' => true,
+                    'message' => 'Ride queued after current trip',
+                    'queued' => true,
+                    'data' => $existingQueuedJob->fresh(['ride.rider', 'ride.vehicleType']),
+                ]);
+            }
+
             $ride->update([
                 'driver_id' => $driver->id,
-                'status' => 'accepted'
+                'status' => 'accepted',
             ]);
 
             if ($attempt) {
@@ -864,7 +1230,7 @@ class AppDriverController extends Controller
                 Auth::id(),
                 'Driver',
                 'RIDE_ACCEPTED',
-                'Driver accepted ride #' . $ride->id,
+                'Driver accepted ride #'.$ride->id,
                 $ride->id,
                 'Ride',
                 ['driver_id' => $driver->id, 'ride_status' => $ride->fresh()->status]
@@ -873,7 +1239,8 @@ class AppDriverController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Ride accepted successfully',
-                'data' => $ride->fresh(['rider', 'driver.user', 'vehicleType'])
+                'queued' => false,
+                'data' => \App\Services\MaskedRideTrackingPayload::fromRide($ride->fresh(['rider', 'driver.user', 'vehicleType'])),
             ]);
         }
 
@@ -888,7 +1255,7 @@ class AppDriverController extends Controller
             Auth::id(),
             'Driver',
             'RIDE_DECLINED',
-            'Driver rejected ride #' . $ride->id,
+            'Driver rejected ride #'.$ride->id,
             $ride->id,
             'Ride',
             ['driver_id' => $driver->id]
@@ -896,14 +1263,13 @@ class AppDriverController extends Controller
 
         return response()->json([
             'status' => true,
-            'message' => 'Ride rejected'
+            'message' => 'Ride rejected',
         ]);
     }
 
     /**
      * Update Ride Status (arrived, in_progress, completed)
      */
-
     public function uploadCourierProof(Request $request, $id)
     {
         $request->validate([
@@ -933,7 +1299,7 @@ class AppDriverController extends Controller
             ->where('service_type', 'courier')
             ->first();
 
-        if (!$ride) {
+        if (! $ride) {
             $existing = \App\Models\Ride::find($id);
 
             \Log::warning('COURIER PROOF NOT FOUND', [
@@ -969,25 +1335,24 @@ class AppDriverController extends Controller
             'status' => true,
             'message' => 'Courier proof uploaded',
             'data' => $ride,
-            'photo_url' => asset('storage/' . $path),
+            'photo_url' => asset('storage/'.$path),
         ]);
     }
-
 
     public function getDeliveryDetails(Request $request, $id)
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
         }
 
-        $order = \App\Models\DeliveryOrder::with(['customer', 'vendor', 'items', 'eligibleProduct'])
+        $order = \App\Models\DeliveryOrder::with(['customer', 'vendor', 'items'])
             ->where('id', $id)
             ->where('driver_id', $driver->id)
             ->first();
 
-        if (!$order) {
+        if (! $order) {
             return response()->json(['status' => false, 'message' => 'Delivery order not found'], 404);
         }
 
@@ -1009,23 +1374,38 @@ class AppDriverController extends Controller
 
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
         }
 
         $order = \App\Models\DeliveryOrder::where('id', $id)
             ->where(function ($q) use ($driver) {
                 $q->whereNull('driver_id')
-                  ->orWhere('driver_id', $driver->id);
+                    ->orWhere('driver_id', $driver->id);
             })
             ->whereIn('status', ['preparing', 'assigned'])
             ->first();
 
-        if (!$order) {
+        if (! $order) {
             return response()->json(['status' => false, 'message' => 'Delivery order is no longer available'], 404);
         }
 
         if ($request->action === 'reject') {
+            $attempt = DispatchAttempt::where('order_type', 'delivery')
+                ->where('order_id', $order->id)
+                ->where('driver_id', $driver->id)
+                ->where('status', 'pending')
+                ->latest()
+                ->first();
+
+            if ($attempt) {
+                $attempt->update([
+                    'status' => 'rejected',
+                    'responded_at' => now(),
+                    'cooldown_until' => now()->addSeconds(120),
+                ]);
+            }
+
             if ((int) $order->driver_id === (int) $driver->id && $order->status === 'assigned') {
                 $order->driver_id = null;
                 $order->status = 'preparing';
@@ -1037,7 +1417,7 @@ class AppDriverController extends Controller
                 Auth::id(),
                 'Driver',
                 'DELIVERY_DECLINED',
-                'Driver rejected delivery order #' . $order->id,
+                'Driver rejected delivery order #'.$order->id,
                 $order->id,
                 'DeliveryOrder',
                 ['driver_id' => $driver->id]
@@ -1049,37 +1429,29 @@ class AppDriverController extends Controller
             ]);
         }
 
-        if (!empty($order->eligible_product_id)) {
-            $isEligible = false;
-
-            if (is_array($driver->eligible_products ?? null)) {
-                $isEligible = in_array((int) $order->eligible_product_id, array_map('intval', $driver->eligible_products));
-            }
-
-            if (!$isEligible && method_exists($driver, 'productEligibilities')) {
-                $isEligible = $driver->productEligibilities()
-                    ->where('eligible_product_id', $order->eligible_product_id)
-                    ->exists();
-            }
-
-            if (!$isEligible) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Driver is not eligible for this delivery product',
-                ], 422);
-            }
-        }
-
         $order->driver_id = $driver->id;
         $order->status = 'accepted';
         $order->assigned_at = $order->assigned_at ?: now();
         $order->save();
+        $attempt = DispatchAttempt::where('order_type', 'delivery')
+            ->where('order_id', $order->id)
+            ->where('driver_id', $driver->id)
+            ->where('status', 'pending')
+            ->latest()
+            ->first();
+
+        if ($attempt) {
+            $attempt->update([
+                'status' => 'accepted',
+                'responded_at' => now(),
+            ]);
+        }
 
         ActivityLogger::log(
             Auth::id(),
             'Driver',
             'DELIVERY_ACCEPTED',
-            'Driver accepted delivery order #' . $order->id,
+            'Driver accepted delivery order #'.$order->id,
             $order->id,
             'DeliveryOrder',
             ['driver_id' => $driver->id, 'status' => $order->status]
@@ -1088,7 +1460,7 @@ class AppDriverController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Delivery order accepted successfully',
-            'data' => $order->fresh(['customer', 'vendor', 'items', 'eligibleProduct']),
+            'data' => $order->fresh(['customer', 'vendor', 'items']),
         ]);
     }
 
@@ -1104,7 +1476,7 @@ class AppDriverController extends Controller
 
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
         }
 
@@ -1112,11 +1484,44 @@ class AppDriverController extends Controller
             ->where('driver_id', $driver->id)
             ->first();
 
-        if (!$order) {
+        if (! $order) {
             return response()->json(['status' => false, 'message' => 'Delivery order not found'], 404);
         }
 
         $status = $request->status;
+        $previousStatus = $order->status;
+
+        $allowedTransitions = [
+            'accepted' => [
+                'arrived_pickup',
+                'cancelled',
+            ],
+            'assigned' => [
+                'arrived_pickup',
+                'cancelled',
+            ],
+            'arrived_pickup' => [
+                'picked_up',
+                'cancelled',
+            ],
+            'picked_up' => [
+                'on_the_way',
+                'cancelled',
+            ],
+            'on_the_way' => [
+                'delivered',
+                'cancelled',
+            ],
+        ];
+
+        $allowedNext = $allowedTransitions[$previousStatus] ?? [];
+
+        if (! in_array($status, $allowedNext, true)) {
+            return response()->json([
+                'status' => false,
+                'message' => "Invalid delivery transition: {$previousStatus} -> {$status}",
+            ], 422);
+        }
 
         $order->status = $status;
 
@@ -1130,11 +1535,30 @@ class AppDriverController extends Controller
 
         $order->save();
 
+        // Delivery completion is owned by the Driver flow.
+        // Update Vendor statistics exactly once when the order
+        // reaches delivered.
+        if (
+            $status === 'delivered' &&
+            $previousStatus !== 'delivered'
+        ) {
+            $vendor = $order->vendor;
+
+            if ($vendor) {
+                $vendor->increment('total_orders');
+
+                $vendor->increment(
+                    'total_revenue',
+                    (float) $order->total_amount
+                );
+            }
+        }
+
         ActivityLogger::log(
             Auth::id(),
             'Driver',
             'DELIVERY_STATUS_UPDATED',
-            'Driver updated delivery order #' . $order->id . ' to ' . $order->status,
+            'Driver updated delivery order #'.$order->id.' to '.$order->status,
             $order->id,
             'DeliveryOrder',
             ['driver_id' => $driver->id, 'new_status' => $order->status]
@@ -1143,7 +1567,7 @@ class AppDriverController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Delivery status updated',
-            'data' => $order->fresh(['customer', 'vendor', 'items', 'eligibleProduct']),
+            'data' => $order->fresh(['customer', 'vendor', 'items']),
         ]);
     }
 
@@ -1156,7 +1580,7 @@ class AppDriverController extends Controller
 
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
         }
 
@@ -1164,7 +1588,7 @@ class AppDriverController extends Controller
             ->where('driver_id', $driver->id)
             ->first();
 
-        if (!$order) {
+        if (! $order) {
             return response()->json([
                 'status' => false,
                 'message' => 'Delivery order not found',
@@ -1178,13 +1602,11 @@ class AppDriverController extends Controller
         $path = $request->file('photo')->store($folder, 'public');
 
         if ($request->type === 'pickup') {
+            // Proof upload only. Status transition is handled by /pickup.
             $order->package_photo = $path;
-            $order->status = 'picked_up';
-            $order->pickup_confirmed_at = now();
         } else {
+            // Proof upload only. Status transition is handled by /complete.
             $order->proof_of_delivery = $path;
-            $order->status = 'delivered';
-            $order->delivered_at = now();
         }
 
         $order->save();
@@ -1194,8 +1616,8 @@ class AppDriverController extends Controller
             'Driver',
             $request->type === 'pickup' ? 'DELIVERY_PICKUP_PROOF_UPLOADED' : 'DELIVERY_DELIVERY_PROOF_UPLOADED',
             $request->type === 'pickup'
-                ? 'Driver uploaded pickup proof for delivery order #' . $order->id
-                : 'Driver uploaded delivery proof for delivery order #' . $order->id,
+                ? 'Driver uploaded pickup proof for delivery order #'.$order->id
+                : 'Driver uploaded delivery proof for delivery order #'.$order->id,
             $order->id,
             'DeliveryOrder',
             ['driver_id' => $driver->id, 'photo_path' => $path, 'status' => $order->status]
@@ -1204,15 +1626,304 @@ class AppDriverController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Delivery proof uploaded',
-            'data' => $order->fresh(['customer', 'vendor', 'items', 'eligibleProduct']),
-            'photo_url' => asset('storage/' . $path),
+            'data' => $order->fresh(['customer', 'vendor', 'items']),
+            'photo_url' => asset('storage/'.$path),
+        ]);
+    }
+
+    /**
+     * Driver releases an accepted ride without cancelling the rider's request.
+     *
+     * The ride remains alive and is immediately returned to Beast Dispatch.
+     */
+    public function markPickupNoShow(Request $request, $id)
+    {
+        $driver = Driver::query()->where('user_id', $request->user()->id)->firstOrFail();
+
+        $ride = \Illuminate\Support\Facades\DB::transaction(function () use ($id, $driver, $request) {
+            $ride = Ride::query()->whereKey($id)->where('driver_id', $driver->id)
+                ->lockForUpdate()->firstOrFail();
+
+            $arrival = $ride->getRawOriginal('pickup_arrived_at');
+            $snapshot = $ride->getRawOriginal('pickup_wait_rules');
+            abort_unless(
+                $ride->status === 'arrived' && ! $ride->started_at && $arrival && $snapshot,
+                409, 'This ride is no longer waiting at pickup.'
+            );
+
+            $now = now();
+            $arrivedAt = \Illuminate\Support\Carbon::parse($arrival);
+            $rules = json_decode($snapshot, true, 512, JSON_THROW_ON_ERROR);
+            $wait = app(\App\Services\Ride\PickupWaitCalculator::class)
+                ->calculate($arrivedAt, $now, null, $rules);
+            abort_unless($wait['decision_required'], 409, 'The pickup waiting limit has not been reached.');
+
+            $extensions = \Illuminate\Support\Facades\DB::table('ride_pickup_wait_extensions')
+                ->where('ride_id', $ride->id)->where('requested_by_driver_id', $driver->id);
+            $extension = (clone $extensions)->first();
+            if ($extension && $extension->status === 'accepted') {
+                abort_unless($extension->responded_at, 409);
+                $initialEnd = $arrivedAt->getTimestamp()
+                    + ($rules['free_minutes'] + $rules['max_billable_minutes']) * 60;
+                $extensionEnd = max(
+                    $initialEnd,
+                    \Illuminate\Support\Carbon::parse($extension->responded_at)->getTimestamp()
+                ) + (int) $extension->offered_minutes * 60;
+                abort_if($now->getTimestamp() < $extensionEnd, 409, 'The accepted extension is still active.');
+            }
+
+            abort_if(
+                $ride->payment_status === 'paid' ||
+                \Illuminate\Support\Facades\DB::table('payment_transactions')
+                    ->where('ride_id', $ride->id)->whereNotNull('provider_payment_id')->exists(),
+                409, 'Contact support. This ride has a payment that needs to be resolved.'
+            );
+
+            DispatchAttempt::query()
+                ->where('order_type', 'ride')->where('order_id', $ride->id)
+                ->whereIn('status', ['pending', 'accepted'])
+                ->update(['status' => 'rejected', 'responded_at' => $now, 'updated_at' => $now]);
+            $extensions->where('status', 'pending')
+                ->update(['status' => 'superseded', 'updated_at' => $now]);
+
+            $ride->status = 'cancelled';
+            $ride->save();
+
+            ActivityLogger::log(
+                $request->user()->id, 'Driver', 'RIDE_PICKUP_NO_SHOW',
+                'Driver reported a rider no-show for ride #'.$ride->id,
+                $ride->id, 'Ride', ['driver_id' => $driver->id, 'reason' => 'rider_no_show']
+            );
+
+            return $ride;
+        }, 3);
+
+        try {
+            app(FirestoreRideSyncService::class)->sync($ride, 'cancelled');
+        } catch (\Throwable $error) {
+            report($error);
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Ride closed because the rider did not arrive.',
+            'data' => ['ride_id' => $ride->id, 'ride_status' => $ride->status],
+        ]);
+    }
+
+    public function cancelRideAssignment(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'reason' => 'required|string|max:255',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
+        }
+
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (! $driver) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Driver not found',
+            ], 404);
+        }
+
+        $ride = Ride::where('id', $id)
+            ->where('driver_id', $driver->id)
+            ->first();
+
+        if (! $ride) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Ride not found or no longer assigned to this driver',
+            ], 404);
+        }
+
+        $previousStatus = strtolower(trim((string) $ride->status));
+
+        /*
+         * Reassignment is safe only before the passenger trip has started.
+         * Mid-trip cancellation requires a different emergency workflow.
+         */
+        if (! in_array(
+            $previousStatus,
+            ['accepted', 'assigned', 'confirmed', 'arrived'],
+            true
+        )) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This ride can no longer be released through normal cancellation.',
+            ], 422);
+        }
+
+        $reason = trim((string) $request->input('reason'));
+        $previousDriverId = $driver->id;
+
+        \Illuminate\Support\Facades\DB::transaction(
+            function () use (
+                $ride,
+                $driver,
+                $reason,
+                $previousStatus
+            ) {
+                $ride = Ride::query()->whereKey($ride->id)
+                    ->where('driver_id', $driver->id)
+                    ->lockForUpdate()->firstOrFail();
+
+                abort_unless(
+                    strtolower(trim((string) $ride->status)) === $previousStatus &&
+                    ! $ride->started_at,
+                    409,
+                    'The ride changed. Refresh it before releasing the assignment.'
+                );
+
+                /*
+                 * Close the old driver's dispatch attempt and put him
+                 * temporarily on cooldown for this ride.
+                 */
+                DispatchAttempt::where('order_type', 'ride')
+                    ->where('order_id', $ride->id)
+                    ->where('driver_id', $driver->id)
+                    ->whereIn('status', ['pending', 'accepted'])
+                    ->update([
+                        'status' => 'rejected',
+                        'responded_at' => now(),
+                        'cooldown_until' => now()->addMinutes(2),
+                        'updated_at' => now(),
+                    ]);
+
+                /*
+                 * IMPORTANT:
+                 * The rider did NOT cancel.
+                 *
+                 * We release only the current driver and return
+                 * the same request to the dispatch pool.
+                 */
+                \Illuminate\Support\Facades\DB::table('ride_pickup_wait_extensions')
+                    ->where('ride_id', $ride->id)
+                    ->where('requested_by_driver_id', $driver->id)
+                    ->whereIn('status', ['pending', 'accepted'])
+                    ->update(['status' => 'superseded', 'updated_at' => now()]);
+
+                $ride->driver_id = null;
+                $ride->status = 'searching';
+                $ride->pickup_arrived_at = null;
+                $ride->save();
+
+                ActivityLogger::log(
+                    Auth::id(),
+                    'Driver',
+                    'RIDE_RELEASED_BY_DRIVER',
+                    'Driver released ride #'.
+                        $ride->id.
+                        ': '.
+                        $reason,
+                    $ride->id,
+                    'Ride',
+                    [
+                        'driver_id' => $driver->id,
+                        'previous_status' => $previousStatus,
+                        'new_status' => 'searching',
+                        'reason' => $reason,
+                    ]
+                );
+            }
+        );
+
+        /*
+         * Notify the rider immediately.
+         *
+         * FCM is an accelerator only; database status remains
+         * the source of truth.
+         */
+        try {
+            $rider = \App\Models\User::find($ride->rider_id);
+
+            if ($rider && ! empty($rider->fcm_token)) {
+                app(\App\Services\FcmNotificationService::class)
+                    ->sendToToken(
+                        $rider->fcm_token,
+                        'Finding another driver',
+                        'Your driver is no longer available. T-Ride is finding another driver now.',
+                        [
+                            'type' => 'driver_cancelled_assignment',
+
+                            'ride_id' => (string) $ride->id,
+
+                            'status' => 'searching',
+
+                            'reason' => $reason,
+
+                            'previous_driver_id' => (string) $previousDriverId,
+                        ]
+                    );
+            }
+        } catch (\Throwable $e) {
+            \Log::error(
+                'Rider FCM after driver ride release failed',
+                [
+                    'ride_id' => $ride->id,
+                    'error' => $e->getMessage(),
+                ]
+            );
+        }
+
+        /*
+         * Re-dispatch this exact ride immediately.
+         */
+        $dispatchResult = null;
+
+        try {
+            $dispatchRequest =
+                Request::create(
+                    '/api/admin/dispatch/auto-assign',
+                    'POST',
+                    [
+                        'order_type' => 'ride',
+                        'order_id' => $ride->id,
+                    ]
+                );
+
+            $dispatchResponse =
+                app(DispatchController::class)
+                    ->autoAssign($dispatchRequest);
+
+            $dispatchResult =
+                $dispatchResponse->getData(true);
+
+        } catch (\Throwable $e) {
+            \Log::error(
+                'Immediate redispatch after driver ride release failed',
+                [
+                    'ride_id' => $ride->id,
+                    'error' => $e->getMessage(),
+                ]
+            );
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Ride released. T-Ride is finding another driver.',
+            'data' => [
+                'ride_id' => $ride->id,
+                'ride_status' => 'searching',
+                'previous_driver_id' => $previousDriverId,
+                'reason' => $reason,
+                'redispatch_started' => true,
+                'dispatch' => $dispatchResult,
+            ],
         ]);
     }
 
     public function updateRideStatus(Request $request, $id)
     {
         $validator = Validator::make($request->all(), [
-            'status' => 'required|in:arrived,started,in_progress,completed,cancelled',
+            'status' => 'required|in:arrived,started,in_progress,completed',
         ]);
 
         if ($validator->fails()) {
@@ -1221,13 +1932,13 @@ class AppDriverController extends Controller
 
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
         }
 
         $ride = Ride::where('id', $id)->where('driver_id', $driver->id)->first();
 
-        if (!$ride) {
+        if (! $ride) {
             return response()->json(['status' => false, 'message' => 'Ride not found'], 404);
         }
 
@@ -1237,13 +1948,50 @@ class AppDriverController extends Controller
             $next = 'in_progress';
         }
 
+        $captureLiveCard = $next === 'completed' &&
+            config('ride_card_capture.enabled', false) &&
+            str_starts_with((string) config('ride_card_capture.stripe_secret'), 'sk_live_') &&
+            strcasecmp((string) $ride->payment_method, 'Card') === 0 &&
+            \App\Models\PaymentTransaction::query()
+                ->where('ride_id', $ride->id)
+                ->where('purpose', 'ride_payment')
+                ->where('type', 'payment')
+                ->whereIn('status', ['authorized', 'completed'])
+                ->where('metadata->capture_method', 'manual')
+                ->exists();
+
+        $capture = static function (Ride $completedRide): bool {
+            try {
+                app(\App\Services\Payments\RidePaymentService::class)
+                    ->captureCompletedLiveRide($completedRide);
+                return true;
+            } catch (\Throwable $error) {
+                \Illuminate\Support\Facades\Log::warning('Ride card capture requires follow-up', [
+                    'ride_id' => $completedRide->id,
+                    'exception' => get_class($error),
+                ]);
+                return false;
+            }
+        };
+
+        if ($current === 'completed' && $captureLiveCard) {
+            return response()->json([
+                'status' => true,
+                'message' => 'Ride already completed.',
+                'data' => \App\Services\MaskedRideTrackingPayload::fromRide($ride->fresh(['rider', 'driver.user', 'vehicleType'])),
+                'card_capture_pending' => !$capture($ride),
+            ]);
+        }
+
         $allowed = [
-            'accepted' => ['arrived', 'cancelled'],
-            'arrived' => ['in_progress', 'cancelled'],
-            'in_progress' => ['completed', 'cancelled'],
+            'accepted' => ['arrived'],
+            'assigned' => ['arrived'],
+            'confirmed' => ['arrived'],
+            'arrived' => ['in_progress'],
+            'in_progress' => ['completed'],
         ];
 
-        if (!isset($allowed[$current]) || !in_array($next, $allowed[$current], true)) {
+        if (! isset($allowed[$current]) || ! in_array($next, $allowed[$current], true)) {
             return response()->json([
                 'status' => false,
                 'message' => "Invalid ride flow: {$current} cannot go to {$next}",
@@ -1258,17 +2006,46 @@ class AppDriverController extends Controller
 
         if ($next === 'completed') {
             $updateData['completed_at'] = now();
-            $updateData['payment_status'] = 'paid';
+
+            /*
+             * Completing a Card ride is not evidence of payment.
+             * Stripe webhook confirmation is authoritative for Card.
+             *
+             * Preserve the existing completion behavior for non-Card
+             * payment methods until their dedicated payment flows are
+             * migrated separately.
+             */
+            if (strcasecmp((string) $ride->payment_method, 'Card') !== 0) {
+                $updateData['payment_status'] = 'paid';
+            }
+
             $driver->increment('trips');
         }
 
-        $ride->update($updateData);
+        if ($next === 'arrived') {
+            $updated = Ride::query()->whereKey($ride->id)
+                ->where('driver_id', $driver->id)
+                ->where('status', $ride->getRawOriginal('status'))
+                ->update($updateData + [
+                    'pickup_arrived_at' => $ride->getRawOriginal('pickup_arrived_at') ?? now(),
+                ]);
+
+            if ($updated !== 1) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Ride status changed. Refresh the ride and try again.',
+                ], 409);
+            }
+
+            $ride->refresh();
+        } else {
+            $ride->update($updateData);
+        }
 
         $eventName = match ($next) {
             'arrived' => 'DRIVER_ARRIVED',
             'in_progress' => 'TRIP_STARTED',
             'completed' => 'TRIP_COMPLETED',
-            'cancelled' => 'RIDE_CANCELLED_BY_DRIVER',
             default => 'RIDE_STATUS_UPDATED',
         };
 
@@ -1276,7 +2053,7 @@ class AppDriverController extends Controller
             Auth::id(),
             'Driver',
             $eventName,
-            'Driver updated ride #' . $ride->id . ' from ' . $current . ' to ' . $next,
+            'Driver updated ride #'.$ride->id.' from '.$current.' to '.$next,
             $ride->id,
             'Ride',
             ['driver_id' => $driver->id, 'previous_status' => $current, 'new_status' => $next]
@@ -1289,7 +2066,26 @@ class AppDriverController extends Controller
 
             $driverUser = $driver->user;
 
-            if ($driverUser) {
+            /*
+             * Card rides use the new authoritative payment ledger.
+             *
+             * Completion may happen before or after Stripe success.
+             * settleIfEligible() is safe to call in either order and
+             * DriverEarningService provides ledger idempotence.
+             *
+             * Cash/Wallet remain on the historical earning path until
+             * those payment flows are migrated separately.
+             */
+            if (
+                strcasecmp(
+                    (string) $freshRide->payment_method,
+                    'Card'
+                ) === 0
+            ) {
+                app(
+                    \App\Services\Payments\RideDriverSettlementService::class
+                )->settleIfEligible($freshRide);
+            } elseif ($driverUser) {
                 $serviceType = $freshRide->service_type ?: 'ride';
                 $driverSharePercent = PlatformCommissionSetting::driverSharePercentFor($serviceType);
                 $grossFare = (float) ($freshRide->fare ?? 0);
@@ -1300,7 +2096,7 @@ class AppDriverController extends Controller
                     ->where('reference_id', $freshRide->id)
                     ->exists();
 
-                if ($driverShare > 0 && !$alreadyCredited) {
+                if ($driverShare > 0 && ! $alreadyCredited) {
                     $balanceBefore = (float) $driverUser->wallet_balance;
                     $driverUser->wallet_balance = $balanceBefore + $driverShare;
                     $driverUser->save();
@@ -1313,7 +2109,7 @@ class AppDriverController extends Controller
                         'type' => 'credit',
                         'transaction_type' => 'ride_earning',
                         'status' => 'completed',
-                        'description' => 'Driver earning for ride #' . $freshRide->id,
+                        'description' => 'Driver earning for ride #'.$freshRide->id,
                         'reference_id' => $freshRide->id,
                     ]);
 
@@ -1334,46 +2130,219 @@ class AppDriverController extends Controller
             \Log::error('Firestore status sync failed', ['ride_id' => $ride->id, 'status' => $next, 'error' => $e->getMessage()]);
         }
 
+        $activatedQueuedRide = null;
+
+        if ($next === 'completed') {
+            $nextQueuedJob = DriverJobQueue::where('driver_id', $driver->id)
+                ->where('status', 'accepted')
+                ->with('ride')
+                ->orderBy('position')
+                ->oldest()
+                ->first();
+
+            if ($nextQueuedJob && $nextQueuedJob->ride) {
+                $queuedRide = $nextQueuedJob->ride;
+
+                if (in_array($queuedRide->status, ['searching', 'assigned'], true)) {
+                    $queuedRide->update([
+                        'driver_id' => $driver->id,
+                        'status' => 'accepted',
+                    ]);
+
+                    $nextQueuedJob->update([
+                        'status' => 'activated',
+                        'activated_at' => now(),
+                    ]);
+
+                    try {
+                        app(FirestoreRideSyncService::class)->sync($queuedRide->fresh(), 'accepted');
+                    } catch (\Throwable $e) {
+                        \Log::error('Firestore queued ride activation sync failed', [
+                            'ride_id' => $queuedRide->id,
+                            'queued_job_id' => $nextQueuedJob->id,
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+
+                    ActivityLogger::log(
+                        Auth::id(),
+                        'Driver',
+                        'QUEUED_RIDE_ACTIVATED',
+                        'Queued ride #'.$queuedRide->id.' activated after completed ride #'.$ride->id,
+                        $queuedRide->id,
+                        'Ride',
+                        [
+                            'driver_id' => $driver->id,
+                            'completed_ride_id' => $ride->id,
+                            'queued_job_id' => $nextQueuedJob->id,
+                        ]
+                    );
+
+                    $activatedQueuedRide = $queuedRide->fresh(['rider', 'driver.user', 'vehicleType']);
+                }
+            }
+        }
+
+        $capturePending = $captureLiveCard && !$capture($ride->fresh());
+
         return response()->json([
             'status' => true,
-            'message' => 'Status updated to ' . $next,
-            'data' => $ride->fresh(['rider', 'driver.user', 'vehicleType'])
+            'message' => 'Status updated to '.$next,
+            'card_capture_pending' => $capturePending,
+            'data' => \App\Services\MaskedRideTrackingPayload::fromRide($ride->fresh(['rider', 'driver.user', 'vehicleType'])),
+            'activated_next_ride' => \App\Services\MaskedRideTrackingPayload::fromRide($activatedQueuedRide),
         ]);
     }
 
+    public function getRideHistory(Request $request)
+    {
+        $driver = Driver::where('user_id', Auth::id())->first();
+
+        if (! $driver) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Driver profile not found',
+            ], 404);
+        }
+
+        $validated = $request->validate(['page' => 'sometimes|integer|min:1']);
+        $rides = Ride::query()
+            ->where('driver_id', $driver->id)
+            ->where('status', 'completed')
+            ->orderByDesc('completed_at')
+            ->orderByDesc('id')
+            ->simplePaginate(20, [
+                'id', 'ride_custom_id', 'pickup_address', 'dropoff_address',
+                'completed_at', 'payment_status',
+            ], 'page', (int) ($validated['page'] ?? 1));
+
+        return response()->json([
+            'status' => true,
+            'data' => $rides->items(),
+            'has_more' => $rides->hasMorePages(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
 
     public function getActiveRide()
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
-            return response()->json(['status' => false, 'message' => 'Driver profile not found'], 404);
+        if (! $driver) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Driver profile not found',
+            ], 404);
         }
 
+        // 1. Regular ride
         $ride = Ride::where('driver_id', $driver->id)
             ->whereIn('status', ['accepted', 'arrived', 'in_progress'])
             ->with(['rider', 'driver.user', 'vehicleType'])
             ->latest()
             ->first();
 
-        if (!$ride) {
-            return response()->json(['status' => false, 'message' => 'No active ride found', 'data' => null]);
+        if ($ride) {
+            $distanceMiles = $this->calculateDistance(
+                $ride->pickup_lat,
+                $ride->pickup_lng,
+                $ride->dropoff_lat,
+                $ride->dropoff_lng
+            );
+
+            $ride->distance_miles = round($distanceMiles, 1);
+            $ride->duration_minutes = max(3, round($distanceMiles * 2));
+            $ride->estimated_fare = round(
+                (float) $ride->fare *
+                (PlatformCommissionSetting::driverSharePercentFor('ride') / 100),
+                2
+            );
+
+            return response()->json([
+                'status' => true,
+                'data' => \App\Services\MaskedRideTrackingPayload::fromRide($ride),
+            ]);
         }
 
-        $distanceMiles = $this->calculateDistance(
-            $ride->pickup_lat,
-            $ride->pickup_lng,
-            $ride->dropoff_lat,
-            $ride->dropoff_lng
-        );
+        // 2. Delivery order
+        $delivery = \App\Models\DeliveryOrder::where('driver_id', $driver->id)
+            ->whereIn('status', [
+                'accepted',
+                'assigned',
+                'arrived_pickup',
+                'picked_up',
+                'on_the_way',
+            ])
+            ->with(['customer', 'vendor', 'items'])
+            ->latest()
+            ->first();
 
-        $ride->distance_miles = round($distanceMiles, 1);
-        $ride->duration_minutes = max(3, round($distanceMiles * 2));
-        $ride->estimated_fare = round((float) $ride->fare * (PlatformCommissionSetting::driverSharePercentFor('ride') / 100), 2);
+        if ($delivery) {
+            $distanceMiles = $this->calculateDistance(
+                $delivery->pickup_lat,
+                $delivery->pickup_lng,
+                $delivery->delivery_lat,
+                $delivery->delivery_lng
+            );
+
+            $driverUser = $driver->user ?? \App\Models\User::find($driver->user_id);
+
+            $pickupDistanceMiles = null;
+
+            if (
+                $driverUser &&
+                $driverUser->lat !== null &&
+                $driverUser->lng !== null
+            ) {
+                $pickupDistanceMiles = $this->calculateDistance(
+                    $driverUser->lat,
+                    $driverUser->lng,
+                    $delivery->pickup_lat,
+                    $delivery->pickup_lng
+                );
+            }
+
+            return response()->json([
+                'status' => true,
+                'data' => [
+                    'id' => $delivery->id,
+                    'order_id' => $delivery->order_code,
+
+                    'service_type' => 'delivery',
+                    'order_type' => 'delivery',
+                    'ride_type' => 'delivery',
+                    'type' => 'Delivery',
+
+                    'status' => $delivery->status,
+
+                    'pickup_address' => $delivery->pickup_address,
+                    'pickup_lat' => $delivery->pickup_lat,
+                    'pickup_lng' => $delivery->pickup_lng,
+
+                    'dropoff_address' => $delivery->delivery_address,
+                    'dropoff_lat' => $delivery->delivery_lat,
+                    'dropoff_lng' => $delivery->delivery_lng,
+
+                    'distance_miles' => round($distanceMiles, 1),
+                    'pickup_distance_miles' => $pickupDistanceMiles === null
+                        ? null
+                        : round($pickupDistanceMiles, 1),
+
+                    'duration_minutes' => max(3, round($distanceMiles * 2)),
+                    'estimated_fare' => round((float) $delivery->delivery_fee, 2),
+
+                    'rider_name' => $delivery->customer?->name ?? 'Customer',
+                    'customer_name' => $delivery->customer?->name ?? 'Customer',
+
+                    'vendor_name' => $delivery->vendor?->name,
+                    'delivery_instructions' => $delivery->delivery_instructions,
+                ],
+            ]);
+        }
 
         return response()->json([
-            'status' => true,
-            'data' => $ride
+            'status' => false,
+            'message' => 'No active ride or delivery found',
+            'data' => null,
         ]);
     }
 
@@ -1395,15 +2364,14 @@ class AppDriverController extends Controller
         return $distance_km * 0.621371;
     }
 
-
     public function updatePreferences(Request $request)
     {
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json([
                 'status' => false,
-                'message' => 'Driver profile not found'
+                'message' => 'Driver profile not found',
             ], 404);
         }
 
@@ -1418,14 +2386,13 @@ class AppDriverController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Preferences updated successfully',
-            'data' => $driver
+            'data' => $driver,
         ]);
     }
 
-
     private function updateDriverChallengeProgress($driver, $ride): void
     {
-        if (!$driver || !$ride) {
+        if (! $driver || ! $ride) {
             return;
         }
 
@@ -1442,11 +2409,11 @@ class AppDriverController extends Controller
             })
             ->where(function ($q) use ($serviceType) {
                 $q->where('service_type', 'all')
-                  ->orWhere('service_type', $serviceType);
+                    ->orWhere('service_type', $serviceType);
             })
             ->where(function ($q) use ($driver) {
                 $q->whereNull('type_id')
-                  ->orWhere('type_id', $driver->type_id);
+                    ->orWhere('type_id', $driver->type_id);
             })
             ->get();
 
@@ -1456,7 +2423,7 @@ class AppDriverController extends Controller
                 ->whereNull('claimed_at')
                 ->first();
 
-            if (!$participant) {
+            if (! $participant) {
                 continue;
             }
 
@@ -1487,8 +2454,6 @@ class AppDriverController extends Controller
         }
     }
 
-
-
     public function rateRider(Request $request, $id)
     {
         $request->validate([
@@ -1498,7 +2463,7 @@ class AppDriverController extends Controller
 
         $driver = Driver::where('user_id', Auth::id())->first();
 
-        if (!$driver) {
+        if (! $driver) {
             return response()->json(['status' => false, 'message' => 'Driver profile not found'], 404);
         }
 
@@ -1506,7 +2471,7 @@ class AppDriverController extends Controller
             ->where('driver_id', $driver->id)
             ->first();
 
-        if (!$ride || $ride->status !== 'completed') {
+        if (! $ride || $ride->status !== 'completed') {
             return response()->json(['status' => false, 'message' => 'Invalid ride'], 422);
         }
 
@@ -1524,9 +2489,7 @@ class AppDriverController extends Controller
 
         return response()->json([
             'status' => true,
-            'message' => 'Rider rating submitted, thank you!'
+            'message' => 'Rider rating submitted, thank you!',
         ]);
     }
-
-
 }

@@ -3,7 +3,7 @@
 import type React from "react"
 import { createContext, useContext, useState } from "react"
 import { Link, usePage } from "@inertiajs/react"
-import { LayoutGrid, Users, LogOut, Settings, Car, Store, Shield, Package, Layers, Key, ShoppingBag, Ticket, DollarSign, Radio, CreditCard, X, Map, Percent, Menu, Gift, FileText, Wallet, BarChart3, Star, Users2, Trophy } from "lucide-react"
+import { LayoutGrid, Users, LogOut, Settings, Car, Store, Shield, Package, Layers, Key, ShoppingBag, Ticket, DollarSign, Radio, Activity, CreditCard, X, Map, Percent, Menu, Gift, FileText, Wallet, BarChart3, Star, Users2, Trophy } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 // Sidebar Context for useSidebar hook
@@ -64,6 +64,9 @@ interface SidebarProps {
   className?: string
   collapsible?: "icon" | "offcanvas" | "none"
   variant?: "default" | "inset" | "floating"
+  permissions?: string[]
+  isSuperAdmin?: boolean
+  isRentalAdmin?: boolean
 }
 
 export function Sidebar({ 
@@ -73,9 +76,14 @@ export function Sidebar({
   onClose, 
   className,
   collapsible,
-  variant = "default"
+  variant = "default",
+  permissions = [],
+  isSuperAdmin = false,
+  isRentalAdmin = false
 }: SidebarProps) {
   const { url } = usePage()
+  const canAccess = (permission: string) =>
+    isSuperAdmin || (permission !== "__super_admin_only__" && permissions.includes(permission))
 
   // If children are provided, use the generic sidebar component style
   if (children) {
@@ -131,63 +139,132 @@ export function Sidebar({
         {/* MAIN */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">Main</div>
+{canAccess("view_dashboard") && (
           <NavItem onClick={handleNavClick} href="/admin" icon={<LayoutGrid size={20} />} label="Dashboard" active={isActive("/admin")} />
+          )}
+{canAccess("view_dashboard") && (
           <NavItem onClick={handleNavClick} href="/admin/analytics" icon={<BarChart3 size={20} />} label="Analytics" active={isActive("/admin/analytics")} />
+          )}
         </div>
 
         {/* USERS */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">Users</div>
+{canAccess("view_users") && (
           <NavItem onClick={handleNavClick} href="/admin/users" icon={<Users size={20} />} label="User Management" active={isActive("/admin/users")} />
+          )}
+{canAccess("view_drivers") && (
           <NavItem onClick={handleNavClick} href="/admin/drivers" icon={<Users size={20} />} label="Drivers" active={isActive("/admin/drivers")} />
+          )}
+{canAccess("manage_driver_eligibility") && (
           <NavItem onClick={handleNavClick} href="/admin/driver-tiers" icon={<Layers size={20} />} label="Driver Tiers" active={isActive("/admin/driver-tiers")} />
+          )}
+{canAccess("view_ratings") && (
           <NavItem onClick={handleNavClick} href="/admin/driver-ratings" icon={<Star size={20} />} label="Driver Ratings" active={isActive("/admin/driver-ratings")} />
+          )}
+{canAccess("view_access_logs") && (
+          <NavItem onClick={handleNavClick} href="/admin/access-logs" icon={<Shield size={20} />} label="Access Logs" active={isActive("/admin/access-logs")} />
+          )}
+{canAccess("manage_driver_eligibility") && (
           <NavItem onClick={handleNavClick} href="/admin/types" icon={<Users size={20} />} label="Driver Types" active={isActive("/admin/types")} />
+          )}
+{canAccess("__super_admin_only__") && (
+          <NavItem onClick={handleNavClick} href="/admin/staff" icon={<Users size={20} />} label="Staff Management" active={isActive("/admin/staff")} />
+          )}
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/roles" icon={<Shield size={20} />} label="Roles & Permissions" active={isActive("/admin/roles")} />
+          )}
+{canAccess("view_driver_documents") && (
           <NavItem onClick={handleNavClick} href="/admin/trust-compliance" icon={<Shield size={20} />} label="Trust & Compliance" active={isActive("/admin/trust-compliance")} />
+          )}
         </div>
 
         {/* OPERATIONS */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">Operations</div>
+{canAccess("view_rides") && (
           <NavItem onClick={handleNavClick} href="/admin/rides" icon={<Car size={20} />} label="Rides" active={isActive("/admin/rides")} />
+          )}
+{canAccess("view_rides") && (
           <NavItem onClick={handleNavClick} href="/admin/ride-pooling" icon={<Users2 size={20} />} label="Ride Pooling" active={isActive("/admin/ride-pooling")} />
+          )}
+{canAccess("view_courier_orders") && (
           <NavItem onClick={handleNavClick} href="/admin/orders" icon={<Package size={20} />} label="Courier Orders" active={isActive("/admin/orders")} />
+          )}
+{canAccess("manage_food_orders") && (
           <NavItem onClick={handleNavClick} href="/admin/delivery-orders" icon={<ShoppingBag size={20} />} label="Delivery Orders" active={isActive("/admin/delivery-orders")} />
+          )}
+{canAccess("view_dispatch") && (
           <NavItem onClick={handleNavClick} href="/admin/dispatch" icon={<Radio size={20} />} label="Dispatch" active={isActive("/admin/dispatch")} />
+          )}
+{canAccess("view_dispatch") && (
+          <NavItem onClick={handleNavClick} href="/admin/dispatch-monitor" icon={<Activity size={20} />} label="Dispatch Monitor" active={isActive("/admin/dispatch-monitor")} />
+          )}
+{canAccess("view_drivers") && (
           <NavItem onClick={handleNavClick} href="/admin/driver-opportunities" icon={<Trophy size={20} />} label="Driver Opportunities" active={isActive("/admin/driver-opportunities")} />
+          )}
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/categories" icon={<Layers size={20} />} label="Categories" active={isActive("/admin/categories")} />
+          )}
         </div>
 
         {/* BUSINESS */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">Business</div>
+{canAccess("view_vendors") && (
           <NavItem onClick={handleNavClick} href="/admin/vendors" icon={<Store size={20} />} label="Vendor" active={isActive("/admin/vendors")} />
+          )}
+{canAccess("view_vendors") && (
+          <NavItem onClick={handleNavClick} href="/admin/partner-applications" icon={<FileText size={20} />} label="Partner Applications" active={isActive("/admin/partner-applications")} />
+          )}
+{isRentalAdmin && (
+          <NavItem onClick={handleNavClick} href="/admin/rental-marketplace" icon={<Car size={20} />} label="Rental Marketplace" active={isActive("/admin/rental-marketplace")} />
+          )}
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/rents" icon={<Key size={20} />} label="Rent Management" active={isActive("/admin/rents")} />
+          )}
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/cities-zones" icon={<Map size={20} />} label="Cities & Zones" active={isActive("/admin/cities-zones")} />
+          )}
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/pricing" icon={<DollarSign size={20} />} label="Pricing" active={isActive("/admin/pricing")} />
+          )}
         </div>
 
         {/* FINANCE */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">Finance</div>
+{canAccess("view_finance") && (
           <NavItem onClick={handleNavClick} href="/admin/finance" icon={<Wallet size={20} />} label="Finance" active={isActive("/admin/finance")} />
+          )}
+{canAccess("manage_commissions") && (
           <NavItem onClick={handleNavClick} href="/admin/commission-management" icon={<Percent size={20} />} label="Commissions" active={isActive("/admin/commission-management")} />
+          )}
+{canAccess("manage_payments") && (
           <NavItem onClick={handleNavClick} href="/admin/payment-gateway" icon={<CreditCard size={20} />} label="Payment Gateway" active={isActive("/admin/payment-gateway")} />
+          )}
         </div>
 
         {/* MARKETING */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">Marketing</div>
+{canAccess("view_promotions") && (
           <NavItem onClick={handleNavClick} href="/admin/promotions" icon={<Ticket size={20} />} label="Promotions" active={isActive("/admin/promotions")} />
+          )}
+{canAccess("view_referrals") && (
           <NavItem onClick={handleNavClick} href="/admin/referral-program" icon={<Gift size={20} />} label="Referral Program" active={isActive("/admin/referral-program")} />
+          )}
         </div>
 
         {/* SYSTEM */}
         <div className="space-y-1">
           <div className="px-4 text-xs font-semibold text-tride-text-muted uppercase tracking-wider mb-2">System</div>
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/reports" icon={<FileText size={20} />} label="Reports" active={isActive("/admin/reports")} />
+          )}
+{canAccess("__super_admin_only__") && (
           <NavItem onClick={handleNavClick} href="/admin/settings" icon={<Settings size={20} />} label="Settings" active={isActive("/admin/settings")} />
+          )}
         </div>
       </nav>
 

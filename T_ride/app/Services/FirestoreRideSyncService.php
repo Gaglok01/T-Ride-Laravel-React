@@ -36,9 +36,7 @@ class FirestoreRideSyncService
             'driver_name' => in_array($firestoreStatus, ['accepted', 'arrived', 'started', 'completed'], true)
                 ? optional(optional($ride->driver)->user)->name
                 : null,
-            'driver_phone' => in_array($firestoreStatus, ['accepted', 'arrived', 'started', 'completed'], true)
-                ? optional(optional($ride->driver)->user)->phone
-                : null,
+            'driver_phone' => null,
 
             'pickup' => [
                 'address' => $ride->pickup_address,

@@ -4,13 +4,23 @@ import { useState, useEffect } from "react"
 import { Head, router } from "@inertiajs/react"
 import { Mail, Lock, LogIn, Eye, EyeOff } from "lucide-react"
 import authService from "@/services/authService"
+import axiosInstance from "@/lib/axios"
 import { PasswordInput } from "@/components/ui/password-input"
 
-export default function AdminLogin() {
+type Props = {
+  portal?: "admin" | "vendor"
+}
+
+export default function AdminLogin({ portal = "admin" }: Props) {
+  const isVendorPortal = portal === "vendor"
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState("")
+  // T-RIDE V2-C14: mandatory Staff password change.
+  const [mustChangePassword, setMustChangePassword] = useState(false)
+  const [newPassword, setNewPassword] = useState("")
+  const [confirmPassword, setConfirmPassword] = useState("")
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -29,14 +39,116 @@ export default function AdminLogin() {
     setIsLoading(true)
     
     try {
+      if (isVendorPortal) {
+        const xsrfCookie = document.cookie
+          .split("; ")
+          .find((row) => row.startsWith("XSRF-TOKEN="))
+          ?.split("=")
+          .slice(1)
+          .join("=")
+
+        if (!xsrfCookie) {
+          setError("Your secure session could not be initialized. Refresh the page and try again.")
+          return
+        }
+
+        const response = await fetch("/vendor/login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+            "X-XSRF-TOKEN": decodeURIComponent(xsrfCookie),
+          },
+          body: JSON.stringify({
+            identifier: email,
+            password,
+            remember: false,
+          }),
+        })
+
+        const data = await response.json().catch(() => ({}))
+
+        if (response.ok) {
+          if (data?.token) {
+            localStorage.setItem("auth_token", data.token)
+          }
+
+          if (data?.user) {
+            localStorage.setItem("user", JSON.stringify(data.user))
+          }
+
+          window.location.assign(data?.next || "/vendor")
+          return
+        }
+
+        if (response.status === 419) {
+          setError("Your session expired. Refresh the page and try again.")
+          return
+        }
+
+        setError(
+          data?.errors?.identifier?.[0] ||
+          data?.errors?.password?.[0] ||
+          data?.message ||
+          "Unable to sign in."
+        )
+        return
+      }
+
       const response = await authService.login({ identifier: email, password })
-      console.log("response", response)
-      
+
       if (response.success) {
-          // sessionStorage.setItem("adminEmail", email)
-          router.visit("/admin")
+        if (response.must_change_password) {
+          setMustChangePassword(true)
+          return
+        }
+
+        try {
+          const identityResponse = await axiosInstance.get<{
+            id: number
+            name: string
+            roles: string[]
+            permissions: string[]
+            is_super_admin: boolean
+          }>("/admin/me")
+
+          const identity = identityResponse.data
+          const roles = identity.roles || []
+
+          const staffRoles = [
+            "super_admin",
+            "admin",
+            "operations_manager",
+            "dispatcher",
+            "finance",
+            "finance_manager",
+            "support_agent",
+            "trust_safety",
+            "vendor_manager",
+            "marketing_manager",
+            "read_only_auditor",
+          ]
+
+          if (roles.some((role) => staffRoles.includes(role))) {
+            window.location.assign("/admin")
+            return
+          }
+
+          if (roles.includes("vendor")) {
+            window.location.assign("/vendor")
+            return
+          }
+
+          await authService.logout()
+          setError("This portal is restricted to authorized staff and vendors.")
+        } catch {
+          await authService.logout()
+          setError("Unable to verify your account permissions. Please try again.")
+        }
       } else {
-          setError(response.message || "Login failed.")
+        setError(response.message || "Login failed.")
       }
     } catch (error: any) {
       setIsLoading(false)
@@ -45,9 +157,45 @@ export default function AdminLogin() {
     }
   }
 
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError("")
+
+    if (newPassword.length < 12) {
+      setError("Password must contain at least 12 characters.")
+      return
+    }
+
+    if (newPassword !== confirmPassword) {
+      setError("Passwords do not match.")
+      return
+    }
+
+    setIsLoading(true)
+
+    try {
+      await axiosInstance.post("/app/change-password", {
+        password: newPassword,
+        password_confirmation: confirmPassword,
+      })
+
+      setMustChangePassword(false)
+      setNewPassword("")
+      setConfirmPassword("")
+      window.location.assign("/admin")
+    } catch (error: any) {
+      setError(
+        error.response?.data?.message ||
+        "Unable to change password."
+      )
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
   return (
     <>
-      <Head title="Admin Login - T-RIDE" />
+      <Head title={portal === "vendor" ? "Vendor Login - T-RIDE" : "Admin Login - T-RIDE"} />
       
       <div className="min-h-screen bg-tride-dark flex items-center justify-center p-6">
         <div className="absolute inset-0 overflow-hidden">
@@ -61,7 +209,9 @@ export default function AdminLogin() {
             <h1 className="text-5xl font-black tracking-tighter text-tride-text mb-2">
               T-RIDE <span className="inline-block w-3 h-3 bg-tride-yellow rounded-full ml-1"></span>
             </h1>
-            <p className="text-tride-text-muted text-sm">Admin Control Panel</p>
+            <p className="text-tride-text-muted text-sm">
+                {portal === "vendor" ? "Vendor Portal" : "Admin Control Panel"}
+              </p>
           </div>
 
           <div className="bg-tride-card rounded-3xl p-8 shadow-2xl border border-tride-border backdrop-blur-sm">
@@ -70,9 +220,51 @@ export default function AdminLogin() {
                 <LogIn className="w-8 h-8 text-tride-yellow" />
               </div>
               <h2 className="text-2xl font-bold text-tride-text mb-2">Welcome Back</h2>
-              <p className="text-tride-text-muted text-sm">Sign in to access the admin dashboard</p>
+              <p className="text-tride-text-muted text-sm">
+                  {portal === "vendor"
+                    ? "Sign in to access your vendor dashboard"
+                    : "Sign in to access the admin dashboard"}
+                </p>
             </div>
 
+            {mustChangePassword ? (
+              <form onSubmit={handlePasswordChange} className="space-y-6">
+                <h3 className="text-xl font-bold text-tride-text">
+                  Change Your Temporary Password
+                </h3>
+                <p className="text-sm text-tride-text-muted">
+                  Choose a new password to activate your staff access.
+                </p>
+
+                {error && (
+                  <p className="text-red-400 text-sm">{error}</p>
+                )}
+
+                <PasswordInput
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (12+ characters)"
+                  autoComplete="new-password"
+                  icon={Lock}
+                />
+
+                <PasswordInput
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  autoComplete="new-password"
+                  icon={Lock}
+                />
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full rounded-xl bg-tride-yellow px-4 py-4 font-bold text-black disabled:opacity-50"
+                >
+                  {isLoading ? "Updating..." : "Change Password"}
+                </button>
+              </form>
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-6">
               {error && (
                 <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 text-red-400 text-sm text-center animate-in fade-in slide-in-from-top-2 duration-300">
@@ -155,6 +347,7 @@ export default function AdminLogin() {
                 <div className="absolute inset-0 bg-white/20 translate-y-full group-hover:translate-y-0 transition-transform duration-300" />
               </button>
             </form>
+            )}
 
             {/* <div className="mt-8 text-center">
               <button

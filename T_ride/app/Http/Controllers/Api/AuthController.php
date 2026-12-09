@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Spatie\Permission\Models\Role;
 use App\Models\User;
 use App\Models\Otp;
+use App\Models\LoginActivityLog;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Mail;
@@ -25,19 +26,26 @@ class AuthController extends Controller
             'password'     => 'required|min:6',
         ]);
 
+        // T-RIDE V2-C13A: public registration must never grant
+        // administrative or caller-selected roles.
+        $role = Role::where('name', 'customer')
+            ->where('guard_name', 'api')
+            ->first();
+
+        if (!$role) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Public registration is temporarily unavailable.'
+            ], 503);
+        }
+
+
         $user = User::create([
             'name'         => $request->name,
             'email'        => $request->email,
             'phone_number' => $request->phone_number,
             'password'     => bcrypt($request->password),
         ]);
-
-        $roleName = $request->input('role', 'admin');
-        $role = Role::where('name', $roleName)->where('guard_name', 'api')->first();
-
-        if (!$role) {
-            $role = Role::create(['name' => $roleName, 'guard_name' => 'api']);
-        }
 
         $user->assignRole($role);
 
@@ -65,6 +73,25 @@ class AuthController extends Controller
             ->first();
 
         if (!$user) {
+            LoginActivityLog::create([
+                'email' => $request->identifier,
+                'ip_address' => $request->ip(),
+                'city' => $request->header('X-City') ?? $request->input('city'),
+                'region' => $request->header('X-Region') ?? $request->input('region'),
+                'country' => $request->header('X-Country') ?? $request->input('country'),
+                'timezone' => $request->header('X-Timezone') ?? $request->input('timezone'),
+                'isp' => $request->header('X-ISP') ?? $request->input('isp'),
+                'user_agent' => $request->userAgent(),
+                'platform' => $request->header('X-Platform') ?? $request->input('platform'),
+                'device_name' => $request->header('X-Device-Name') ?? $request->input('device_name'),
+                'app_version' => $request->header('X-App-Version') ?? $request->input('app_version'),
+                'device_fingerprint_hash' => ($request->header('X-Device-Fingerprint') || $request->input('device_fingerprint')) ? hash('sha256', (string) ($request->header('X-Device-Fingerprint') ?? $request->input('device_fingerprint'))) : null,
+                'firebase_token_hash' => ($request->header('X-Firebase-Token') || $request->input('firebase_token')) ? hash('sha256', (string) ($request->header('X-Firebase-Token') ?? $request->input('firebase_token'))) : null,
+                'last_seen_at' => now(),
+                'status' => 'failed',
+                'failure_reason' => 'User not found',
+            ]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'User not found'
@@ -72,6 +99,25 @@ class AuthController extends Controller
         }
 
         if (!Hash::check($request->password, $user->password)) {
+            LoginActivityLog::create([
+                'email' => $request->identifier,
+                'ip_address' => $request->ip(),
+                'city' => $request->header('X-City') ?? $request->input('city'),
+                'region' => $request->header('X-Region') ?? $request->input('region'),
+                'country' => $request->header('X-Country') ?? $request->input('country'),
+                'timezone' => $request->header('X-Timezone') ?? $request->input('timezone'),
+                'isp' => $request->header('X-ISP') ?? $request->input('isp'),
+                'user_agent' => $request->userAgent(),
+                'platform' => $request->header('X-Platform') ?? $request->input('platform'),
+                'device_name' => $request->header('X-Device-Name') ?? $request->input('device_name'),
+                'app_version' => $request->header('X-App-Version') ?? $request->input('app_version'),
+                'device_fingerprint_hash' => ($request->header('X-Device-Fingerprint') || $request->input('device_fingerprint')) ? hash('sha256', (string) ($request->header('X-Device-Fingerprint') ?? $request->input('device_fingerprint'))) : null,
+                'firebase_token_hash' => ($request->header('X-Firebase-Token') || $request->input('firebase_token')) ? hash('sha256', (string) ($request->header('X-Firebase-Token') ?? $request->input('firebase_token'))) : null,
+                'last_seen_at' => now(),
+                'status' => 'failed',
+                'failure_reason' => 'Invalid credentials',
+            ]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid credentials'
@@ -103,6 +149,14 @@ class AuthController extends Controller
         ], 200);
         */
 
+        // T-RIDE RBAC V2-C4A ACCOUNT STATUS
+        if ($user->status !== 'active') {
+            return response()->json([
+                'success' => false,
+                'message' => 'This account is inactive or suspended.'
+            ], 403);
+        }
+
         // Direct Login Logic
         $user->load('roles');
         $driver = \App\Models\Driver::where('user_id', $user->id)->first();
@@ -116,16 +170,40 @@ class AuthController extends Controller
             ];
         });
 
+        LoginActivityLog::create([
+            'user_id' => $user->id,
+            'user_type' => $driver ? 'driver' : optional($user->roles->first())->name,
+            'name' => $user->name,
+            'email' => $user->email,
+            'phone' => $user->phone_number,
+            'ip_address' => $request->ip(),
+            'city' => $request->header('X-City') ?? $request->input('city'),
+            'region' => $request->header('X-Region') ?? $request->input('region'),
+            'country' => $request->header('X-Country') ?? $request->input('country'),
+            'timezone' => $request->header('X-Timezone') ?? $request->input('timezone'),
+            'isp' => $request->header('X-ISP') ?? $request->input('isp'),
+            'user_agent' => $request->userAgent(),
+            'platform' => $request->header('X-Platform') ?? $request->input('platform'),
+            'device_name' => $request->header('X-Device-Name') ?? $request->input('device_name'),
+            'app_version' => $request->header('X-App-Version') ?? $request->input('app_version'),
+            'device_fingerprint_hash' => ($request->header('X-Device-Fingerprint') || $request->input('device_fingerprint')) ? hash('sha256', (string) ($request->header('X-Device-Fingerprint') ?? $request->input('device_fingerprint'))) : null,
+            'firebase_token_hash' => ($request->header('X-Firebase-Token') || $request->input('firebase_token')) ? hash('sha256', (string) ($request->header('X-Firebase-Token') ?? $request->input('firebase_token'))) : null,
+            'last_seen_at' => now(),
+            'status' => 'success',
+        ]);
+
         return response()->json([
             'success' => true,
             'status' => true,
             'message' => 'Login successful',
+            // T-RIDE V2-C14: password-change state for Staff.
+            'must_change_password' => (bool) $user->must_change_password,
             'token' => $token,
             'role' => $driver ? 'Driver' : optional($user->roles->first())->name,
             'role_name' => $driver ? 'Driver' : optional($user->roles->first())->name,
             'user_type' => $driver ? 'Driver' : optional($user->roles->first())->name,
             'is_driver' => $driver ? true : false,
-            'roles' => $driver ? ['Driver', 'driver'] : $user->roles->pluck('name'),
+            'roles' => $user->roles->pluck('name')->values(),
             'driver' => $driver,
             'user' => [
                 'id' => $user->id,
@@ -136,16 +214,13 @@ class AuthController extends Controller
                 'role_name' => $driver ? 'Driver' : optional($user->roles->first())->name,
                 'user_type' => $driver ? 'Driver' : optional($user->roles->first())->name,
                 'is_driver' => $driver ? true : false,
-                'roles' => $driver ? [
-                    ['name' => 'Driver'],
-                    ['name' => 'driver']
-                ] : $roles
+                'roles' => $roles
             ],
             'data' => [
                 'token' => $token,
                 'driver' => $driver,
                 'role' => $driver ? 'Driver' : optional($user->roles->first())->name,
-                'roles' => $driver ? ['Driver', 'driver'] : $user->roles->pluck('name'),
+                'roles' => $user->roles->pluck('name')->values(),
                 'user'  => [
                     'id' => $user->id,
                     'name' => $user->name,
@@ -155,10 +230,7 @@ class AuthController extends Controller
                     'role_name' => $driver ? 'Driver' : optional($user->roles->first())->name,
                     'user_type' => $driver ? 'Driver' : optional($user->roles->first())->name,
                     'is_driver' => $driver ? true : false,
-                    'roles' => $driver ? [
-                        ['name' => 'Driver'],
-                        ['name' => 'driver']
-                    ] : $roles
+                    'roles' => $roles
                 ]
             ]
         ], 200);
@@ -219,7 +291,7 @@ class AuthController extends Controller
             'role_name' => $driver ? 'Driver' : optional($user->roles->first())->name,
             'user_type' => $driver ? 'Driver' : optional($user->roles->first())->name,
             'is_driver' => $driver ? true : false,
-            'roles' => $driver ? ['Driver', 'driver'] : $user->roles->pluck('name'),
+            'roles' => $user->roles->pluck('name')->values(),
             'driver' => $driver,
             'user' => [
                 'id' => $user->id,
@@ -230,16 +302,13 @@ class AuthController extends Controller
                 'role_name' => $driver ? 'Driver' : optional($user->roles->first())->name,
                 'user_type' => $driver ? 'Driver' : optional($user->roles->first())->name,
                 'is_driver' => $driver ? true : false,
-                'roles' => $driver ? [
-                    ['name' => 'Driver'],
-                    ['name' => 'driver']
-                ] : $roles
+                'roles' => $roles
             ],
             'data' => [
                 'token' => $token,
                 'driver' => $driver,
                 'role' => $driver ? 'Driver' : optional($user->roles->first())->name,
-                'roles' => $driver ? ['Driver', 'driver'] : $user->roles->pluck('name'),
+                'roles' => $user->roles->pluck('name')->values(),
                 'user'  => [
                     'id' => $user->id,
                     'name' => $user->name,
@@ -249,10 +318,7 @@ class AuthController extends Controller
                     'role_name' => $driver ? 'Driver' : optional($user->roles->first())->name,
                     'user_type' => $driver ? 'Driver' : optional($user->roles->first())->name,
                     'is_driver' => $driver ? true : false,
-                    'roles' => $driver ? [
-                        ['name' => 'Driver'],
-                        ['name' => 'driver']
-                    ] : $roles
+                    'roles' => $roles
                 ]
             ]
         ], 200);
@@ -326,6 +392,25 @@ class AuthController extends Controller
         $user = User::where('email', $request->email)->first();
 
         if (!$user) {
+            LoginActivityLog::create([
+                'email' => $request->email,
+                'ip_address' => $request->ip(),
+                'city' => $request->header('X-City') ?? $request->input('city'),
+                'region' => $request->header('X-Region') ?? $request->input('region'),
+                'country' => $request->header('X-Country') ?? $request->input('country'),
+                'timezone' => $request->header('X-Timezone') ?? $request->input('timezone'),
+                'isp' => $request->header('X-ISP') ?? $request->input('isp'),
+                'user_agent' => $request->userAgent(),
+                'platform' => $request->header('X-Platform') ?? $request->input('platform'),
+                'device_name' => $request->header('X-Device-Name') ?? $request->input('device_name'),
+                'app_version' => $request->header('X-App-Version') ?? $request->input('app_version'),
+                'device_fingerprint_hash' => ($request->header('X-Device-Fingerprint') || $request->input('device_fingerprint')) ? hash('sha256', (string) ($request->header('X-Device-Fingerprint') ?? $request->input('device_fingerprint'))) : null,
+                'firebase_token_hash' => ($request->header('X-Firebase-Token') || $request->input('firebase_token')) ? hash('sha256', (string) ($request->header('X-Firebase-Token') ?? $request->input('firebase_token'))) : null,
+                'last_seen_at' => now(),
+                'status' => 'failed',
+                'failure_reason' => 'User not found',
+            ]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'User not found'

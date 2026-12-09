@@ -13,58 +13,79 @@ class RidePoolController extends Controller
     public function getDashboardData()
     {
         $settings = PoolingSetting::first();
-        
-        // Seed if empty
-        if (!$settings) {
-            $settings = PoolingSetting::create([
-                'min_route_overlap' => 60,
-                'max_detour_distance' => 3,
-                'max_detour_time' => 10,
-                // ... other defaults already in migration but for safety 
-                'is_pooling_enabled' => true,
-            ]);
-        }
 
-        $pools = RidePool::with('driver')->get()->map(function($pool) {
+        $demoIds = [
+            'POOL-001',
+            'POOL-002',
+            'POOL-003',
+            'POOL-004',
+        ];
+
+        $query = RidePool::query()
+            ->whereNotIn('pool_custom_id', $demoIds);
+
+        $realPools = (clone $query)
+            ->with('driver')
+            ->orderByDesc('id')
+            ->get();
+
+        $pools = $realPools->map(function ($pool) {
+            $riders = is_array($pool->riders)
+                ? $pool->riders
+                : [];
+
             return [
                 'id' => $pool->pool_custom_id,
                 'db_id' => $pool->id,
-                'riders' => $pool->riders,
-                'driver' => $pool->driver->name,
+                'riders' => $riders,
+                'driver' => optional($pool->driver)->name,
                 'overlap' => $pool->route_overlap . '%',
                 'detour' => $pool->detour_distance . ' km',
-                'savings' => '$' . number_format($pool->savings_per_rider, 2) . ' ea',
+                'savings' => '$' .
+                    number_format($pool->savings_per_rider, 2) .
+                    ' ea',
                 'eta' => $pool->eta_minutes . ' min',
                 'status' => $pool->status,
-                'capacity' => count($pool->riders) . '/' . $pool->total_seats,
+                'capacity' => count($riders) .
+                    '/' . $pool->total_seats,
                 'strategy' => $pool->allocation_strategy,
-                'is_smart' => $pool->capacity_confirmed
+                'is_smart' => (bool) $pool->capacity_confirmed,
             ];
         });
 
-        // Demo stats
-        $stats = [
-            'active_pools' => RidePool::where('status', '!=', 'Completed')->count(),
-            'match_rate' => 72,
-            'rider_savings' => 1240,
-            'avg_overlap' => 74,
-            'avg_detour' => 1.4,
-            'wait_match' => 3.2,
-        ];
+        $active = $realPools->filter(function ($pool) {
+            return !in_array(
+                strtolower(trim((string) $pool->status)),
+                ['completed', 'cancelled', 'canceled'],
+                true
+            );
+        });
 
-        // Seed pools if empty for demo
-        if ($pools->isEmpty()) {
-            $this->seedDemoPools();
-            return $this->getDashboardData();
-        }
+        $stats = [
+            'active_pools' => $active->count(),
+            'match_rate' => null,
+            'rider_savings' => $realPools->sum(function ($pool) {
+                return (float) $pool->savings_per_rider *
+                    count(is_array($pool->riders)
+                        ? $pool->riders
+                        : []);
+            }),
+            'avg_overlap' => $realPools->count()
+                ? round($realPools->avg('route_overlap'), 2)
+                : null,
+            'avg_detour' => $realPools->count()
+                ? round($realPools->avg('detour_distance'), 2)
+                : null,
+            'wait_match' => null,
+        ];
 
         return response()->json([
             'success' => true,
             'data' => [
                 'stats' => $stats,
                 'pools' => $pools,
-                'settings' => $settings
-            ]
+                'settings' => $settings,
+            ],
         ]);
     }
 
@@ -93,70 +114,5 @@ class RidePoolController extends Controller
             'message' => 'Settings updated successfully',
             'data' => $settings
         ]);
-    }
-
-    private function seedDemoPools()
-    {
-        $driver = Driver::first();
-        if (!$driver) return;
-
-        $demoPools = [
-            [
-                'pool_custom_id' => 'POOL-001',
-                'driver_id' => $driver->id,
-                'riders' => ['John D.', 'Jane S.'],
-                'route_overlap' => 78,
-                'detour_distance' => 1.2,
-                'savings_per_rider' => 4.50,
-                'eta_minutes' => 12,
-                'status' => 'In Trip',
-                'total_seats' => 4,
-                'allocation_strategy' => 'Optimal Overlap',
-                'capacity_confirmed' => true
-            ],
-            [
-                'pool_custom_id' => 'POOL-002',
-                'driver_id' => $driver->id,
-                'riders' => ['Sarah W.', 'Tom B.', 'Lisa D.'],
-                'route_overlap' => 65,
-                'detour_distance' => 2.1,
-                'savings_per_rider' => 6.00,
-                'eta_minutes' => 18,
-                'status' => 'Picking Up #2',
-                'total_seats' => 4,
-                'allocation_strategy' => 'Priority Match',
-                'capacity_confirmed' => true
-            ],
-            [
-                'pool_custom_id' => 'POOL-003',
-                'driver_id' => $driver->id,
-                'riders' => ['Chris L.'],
-                'route_overlap' => 0,
-                'detour_distance' => 0,
-                'savings_per_rider' => 0,
-                'eta_minutes' => 0,
-                'status' => 'Waiting Match',
-                'total_seats' => 4,
-                'allocation_strategy' => 'Scanning Engine',
-                'capacity_confirmed' => true
-            ],
-            [
-                'pool_custom_id' => 'POOL-004',
-                'driver_id' => $driver->id,
-                'riders' => ['Amy C.', 'Mike J.'],
-                'route_overlap' => 82,
-                'detour_distance' => 0.8,
-                'savings_per_rider' => 5.20,
-                'eta_minutes' => 8,
-                'status' => 'In Trip',
-                'total_seats' => 4,
-                'allocation_strategy' => 'Max Efficiency',
-                'capacity_confirmed' => true
-            ]
-        ];
-
-        foreach ($demoPools as $p) {
-            RidePool::create($p);
-        }
     }
 }

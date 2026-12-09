@@ -151,82 +151,158 @@ class UserManagementController extends Controller
     }
 
     /**
+     * Admin: set a temporary password for a rider/customer.
+     */
+    public function setTemporaryPassword(Request $request, $id)
+    {
+        $actor = $request->user('api');
+        $user = User::find($id);
+
+        if (!$user) {
+            return response()->json(['message' => 'User not found'], 404);
+        }
+
+        if (!$actor || (string) $actor->id === (string) $user->id) {
+            return response()->json(['message' => 'Self password reset forbidden'], 403);
+        }
+
+        if ($user->hasAnyRole(['admin', 'super_admin'])) {
+            return response()->json([
+                'message' => 'Privileged account password reset is protected.'
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ]);
+
+        \Illuminate\Support\Facades\DB::transaction(
+            function () use ($user, $validated) {
+                $user->password = $validated['password'];
+                $user->must_change_password = true;
+                $user->save();
+                $user->tokens()->delete();
+            }
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Temporary password set successfully.',
+            'data' => [
+                'user_id' => $user->id,
+                'must_change_password' => true,
+            ],
+        ]);
+    }
+
+    /**
      * 4. UPDATE USER
      */
     public function update(Request $request, $id)
     {
+        $actor = $request->user('api');
         $user = User::find($id);
 
         if (!$user) {
-            return response()->json(['status' => false, 'message' => 'User not found'], 404);
+            return response()->json(['message' => 'User not found'], 404);
         }
 
-        $validator = Validator::make($request->all(), [
-            'name'           => 'sometimes|string|max:255',
-            'email'          => 'sometimes|email|unique:users,email,' . $id,
-            'phone_number'   => 'sometimes|string|unique:users,phone_number,' . $id,
-            'password'       => 'nullable|string|min:6',
-            'status'         => 'sometimes|in:active,suspended,inactive',
-            'wallet_balance' => 'sometimes|numeric|min:0',
-            'photo'          => 'nullable|image|mimes:jpeg,png,jpg|max:2048',
-            'role'           => 'sometimes|in:rider,customer',
+        if (!$actor) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        if ($user->hasAnyRole(['admin', 'super_admin'])) {
+            return response()->json([
+                'message' => 'Privileged accounts require dedicated management.'
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'name' => ['sometimes', 'required', 'string', 'max:255'],
+            'email' => [
+                'sometimes', 'required', 'email',
+                \Illuminate\Validation\Rule::unique('users', 'email')->ignore($user->id),
+            ],
+            'phone_number' => [
+                'sometimes', 'required', 'string',
+                \Illuminate\Validation\Rule::unique('users', 'phone_number')->ignore($user->id),
+            ],
+            'photo' => ['sometimes', 'nullable', 'image', 'mimes:jpeg,png,jpg', 'max:2048'],
         ]);
 
-        if ($validator->fails()) {
-            return response()->json(['status' => false, 'errors' => $validator->errors()], 422);
+        $forbidden = [
+            'password',
+            'status',
+            'role',
+            'roles',
+            'permissions',
+            'wallet_balance',
+            'must_change_password',
+            'driver_id',
+        ];
+
+        foreach ($forbidden as $field) {
+            if ($request->exists($field)) {
+                return response()->json([
+                    'message' => 'Field cannot be changed through this endpoint.',
+                    'field' => $field,
+                ], 422);
+            }
         }
 
-        $data = $request->except(['password', 'photo', 'role']);
+        $data = \Illuminate\Support\Arr::only(
+            $validated,
+            ['name', 'email', 'phone_number']
+        );
 
-        if ($request->filled('password')) {
-            $data['password'] = Hash::make($request->password);
-        }
+        $newPhoto = null;
 
         if ($request->hasFile('photo')) {
-            if ($user->photo) {
-                Storage::disk('public')->delete($user->photo);
-            }
-            $data['photo'] = $request->file('photo')->store('users', 'public');
+            $newPhoto = $request->file('photo')->store('users', 'public');
+            $data['photo'] = $newPhoto;
         }
 
-        $user->update($data);
-
-        if ($request->has('role')) {
-             if ($request->role === 'customer') {
-                Role::firstOrCreate(['name' => 'customer', 'guard_name' => 'api']);
+        try {
+            $user->update($data);
+        } catch (\Throwable $e) {
+            if ($newPhoto) {
+                Storage::disk('public')->delete($newPhoto);
             }
-            $user->syncRoles([$request->role]);
+            throw $e;
         }
 
         return response()->json([
             'status' => true,
             'message' => 'User updated successfully',
-            'data' => $user->load('roles')
+            'data' => $user->load('roles'),
         ]);
     }
-
 
     /**
      * 5. DELETE USER
      */
     public function destroy($id)
     {
+        $actor = request()->user('api');
         $user = User::find($id);
 
         if (!$user) {
-            return response()->json(['status' => false, 'message' => 'User not found'], 404);
+            return response()->json(['message' => 'User not found'], 404);
         }
 
-        if ($user->photo) {
-            Storage::disk('public')->delete($user->photo);
+        if (!$actor || (string) $actor->id === (string) $user->id) {
+            return response()->json(['message' => 'Self-deletion forbidden'], 403);
         }
 
-        $user->delete();
+        if ($user->hasAnyRole(['admin', 'super_admin'])) {
+            return response()->json([
+                'message' => 'Privileged accounts cannot be deleted here.'
+            ], 403);
+        }
 
         return response()->json([
-            'status' => true,
-            'message' => 'User deleted successfully'
-        ]);
+            'message' => 'Permanent deletion is disabled. Suspend the account instead.'
+        ], 403);
     }
 
     /**
@@ -234,30 +310,61 @@ class UserManagementController extends Controller
      */
     public function toggleStatus(Request $request, $id)
     {
+        $actor = $request->user('api');
         $user = User::find($id);
 
         if (!$user) {
-            return response()->json(['status' => false, 'message' => 'User not found'], 404);
+            return response()->json(['message' => 'User not found'], 404);
         }
 
-        // If status is provided in request, use it. Otherwise toggle (fallback)
-        if ($request->has('status')) {
-             $user->status = $request->status;
-        } else {
-            // Toggle only between active & suspended
-            if ($user->status === 'active') {
-                $user->status = 'suspended';
-            } elseif ($user->status === 'suspended') {
-                $user->status = 'active';
+        $validated = $request->validate([
+            'status' => ['required', 'in:active,suspended,inactive'],
+        ]);
+
+        $status = $validated['status'];
+
+        if (!$actor || (string) $actor->id === (string) $user->id) {
+            return response()->json([
+                'message' => 'Self-status changes are forbidden.'
+            ], 403);
+        }
+
+        if ($user->hasRole('super_admin', 'api')) {
+            return response()->json([
+                'message' => 'Super Admin status is protected.'
+            ], 403);
+        }
+
+        if ($user->hasRole('admin', 'api')
+            && !$actor->hasRole('super_admin', 'api')) {
+            return response()->json([
+                'message' => 'Only Super Admin can change an Admin status.'
+            ], 403);
+        }
+
+        if ($user->status === $status) {
+            return response()->json([
+                'status' => true,
+                'message' => 'Status unchanged.',
+                'new_status' => $status,
+            ]);
+        }
+
+        \Illuminate\Support\Facades\DB::transaction(
+            function () use ($user, $status) {
+                $user->status = $status;
+                $user->save();
+
+                if ($status !== 'active') {
+                    $user->tokens()->delete();
+                }
             }
-        }
-
-        $user->save();
+        );
 
         return response()->json([
             'status' => true,
-            'message' => "User status updated to {$user->status}",
-            'new_status' => $user->status
+            'message' => 'User status updated successfully.',
+            'new_status' => $status,
         ]);
     }
 }

@@ -95,14 +95,17 @@ export function UserModal({ isOpen, onClose, onSave, initialData }: UserModalPro
       formData.append("name", name)
       formData.append("email", email)
       formData.append("phone_number", phone)
-      formData.append("status", status)
-      formData.append("role", role)
-      formData.append("wallet_balance", walletBalance || "0")
+      if (!initialData) {
+        formData.append("status", status)
+        formData.append("role", role)
+        formData.append("wallet_balance", walletBalance || "0")
       
-      if (password) {
-        formData.append("password", password)
+        if (password) {
+          formData.append("password", password)
+        }
+      
       }
-      
+
       if (photo) {
         formData.append("photo", photo)
       }
@@ -196,6 +199,7 @@ export function UserModal({ isOpen, onClose, onSave, initialData }: UserModalPro
             onChange={setEmail}
             required
           />
+          {!initialData && (
           <ModalInput
             label="Password"
             icon={<Lock size={16} />}
@@ -203,10 +207,12 @@ export function UserModal({ isOpen, onClose, onSave, initialData }: UserModalPro
             placeholder={initialData ? "Leave blank to keep current" : "Min. 6 characters"}
             value={password}
             onChange={setPassword}
-            required={!initialData}
+            required
           />
+          )}
         </div>
 
+        {!initialData && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <ModalSelect
             label="Status"
@@ -235,6 +241,7 @@ export function UserModal({ isOpen, onClose, onSave, initialData }: UserModalPro
             onChange={setWalletBalance}
           />
         </div>
+        )}
 
         <div>
             <label className="block text-sm font-medium text-gray-300 mb-2">

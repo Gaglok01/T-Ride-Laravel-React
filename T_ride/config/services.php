@@ -36,6 +36,9 @@ return [
     ],
 
     'twilio' => [
+        // T-RIDE V2-PM4B VOICE AUTH
+        'auth_token' => env('TWILIO_AUTH_TOKEN'),
+
         'sid'   => env('TWILIO_SID'),
         'token' => env('TWILIO_AUTH_TOKEN'),
         'from'  => env('TWILIO_PHONE_NUMBER'),
@@ -49,6 +52,69 @@ return [
 
     'firebase' => [
         'server_key' => env('FCM_SERVER_KEY'),
+    ],
+
+
+    'stripe' => [
+        /*
+         * Ride/customer payments remain on the existing Stripe
+         * configuration until their own production cutover.
+         */
+        'key' => env('STRIPE_KEY'),
+        'secret' => env('STRIPE_SECRET'),
+        'webhook_secret' => env('STRIPE_WEBHOOK_SECRET'),
+
+        /*
+         * Stripe Connect can be promoted independently.
+         *
+         * Existing stripe_* model fields contain TEST Connect state.
+         * stripe_live_* fields contain LIVE Connect state.
+         */
+        'connect_mode' => env('STRIPE_CONNECT_MODE', 'test'),
+
+        'connect_test_secret' => env(
+            'STRIPE_CONNECT_TEST_SECRET',
+            env('STRIPE_SECRET')
+        ),
+
+        'connect_live_publishable_key' => env('STRIPE_CONNECT_LIVE_PUBLISHABLE_KEY'),
+
+        'connect_live_secret' => env(
+            'STRIPE_CONNECT_LIVE_SECRET'
+        ),
+    ],
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Google Maps Platform
+    |--------------------------------------------------------------------------
+    |
+    | TEMPORARY: reuse existing browser Maps key for PO enrichment.
+    | Replace later with GOOGLE_MAPS_SERVER_API_KEY.
+    |
+    */
+    'google_maps' => [
+        'server_api_key' =>
+            env('GOOGLE_MAPS_SERVER_API_KEY')
+            ?: env('VITE_GOOGLE_MAPS_API_KEY'),
+    ],
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | T-Ride Partner Operations Workbook
+    |--------------------------------------------------------------------------
+    |
+    | Existing partner-facing XLSX stored in Google Drive.
+    | The Drive file ID must remain unchanged so existing partner links remain
+    | valid when the workbook contents are replaced.
+    |
+    */
+
+    'partner_workbook' => [
+        'drive_file_id' => env('PARTNER_WORKBOOK_DRIVE_FILE_ID'),
+        'credentials' => env('GOOGLE_APPLICATION_CREDENTIALS'),
     ],
 
 ];

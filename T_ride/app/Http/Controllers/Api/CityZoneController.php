@@ -5,6 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\City;
+use App\Models\CityPricingRule;
+use App\Models\ServiceZonePricingRule;
+use App\Models\PricingRule;
 use App\Models\ServiceZone;
 use App\Models\TransportationHub;
 use App\Models\RestrictedArea;
@@ -53,8 +56,15 @@ class CityZoneController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'country' => 'required|string|max:255',
+            'country_code' => 'nullable|string|max:10',
+            'state' => 'nullable|string|max:255',
+            'state_code' => 'nullable|string|max:20',
+            'lat' => 'nullable|numeric',
+            'lng' => 'nullable|numeric',
+            'place_id' => 'nullable|string|max:255',
             'timezone' => 'nullable|string|max:100',
             'currency' => 'nullable|string|max:10',
+            'distance_unit' => 'nullable|in:km,mile',
             'services' => 'nullable|array',
             'status' => 'required|in:active,inactive'
         ]);
@@ -92,8 +102,15 @@ class CityZoneController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'country' => 'required|string|max:255',
+            'country_code' => 'nullable|string|max:10',
+            'state' => 'nullable|string|max:255',
+            'state_code' => 'nullable|string|max:20',
+            'lat' => 'nullable|numeric',
+            'lng' => 'nullable|numeric',
+            'place_id' => 'nullable|string|max:255',
             'timezone' => 'nullable|string|max:100',
             'currency' => 'nullable|string|max:10',
+            'distance_unit' => 'nullable|in:km,mile',
             'services' => 'nullable|array',
             'status' => 'required|in:active,inactive'
         ]);
@@ -173,7 +190,19 @@ class CityZoneController extends Controller
             'name' => 'required|string|max:255',
             'description' => 'nullable|string',
             'boundaries' => 'nullable|array',
+            'center_lat' => 'nullable|numeric',
+            'center_lng' => 'nullable|numeric',
+            'radius_meters' => 'nullable|integer|min:100',
+            'demand_level' => 'nullable|string|max:50',
             'price_multiplier' => 'required|numeric|min:0.1|max:10',
+            'base_fare' => 'nullable|numeric|min:0',
+            'per_km' => 'nullable|numeric|min:0',
+            'per_mile' => 'nullable|numeric|min:0',
+            'per_minute' => 'nullable|numeric|min:0',
+            'min_fare' => 'nullable|numeric|min:0',
+            'surge_multiplier' => 'nullable|numeric|min:1|max:10',
+            'dispatch_radius_meters' => 'nullable|integer|min:100',
+            'services' => 'nullable|array',
             'status' => 'required|in:active,inactive'
         ]);
 
@@ -212,7 +241,19 @@ class CityZoneController extends Controller
             'name' => 'required|string|max:255',
             'description' => 'nullable|string',
             'boundaries' => 'nullable|array',
+            'center_lat' => 'nullable|numeric',
+            'center_lng' => 'nullable|numeric',
+            'radius_meters' => 'nullable|integer|min:100',
+            'demand_level' => 'nullable|string|max:50',
             'price_multiplier' => 'required|numeric|min:0.1|max:10',
+            'base_fare' => 'nullable|numeric|min:0',
+            'per_km' => 'nullable|numeric|min:0',
+            'per_mile' => 'nullable|numeric|min:0',
+            'per_minute' => 'nullable|numeric|min:0',
+            'min_fare' => 'nullable|numeric|min:0',
+            'surge_multiplier' => 'nullable|numeric|min:1|max:10',
+            'dispatch_radius_meters' => 'nullable|integer|min:100',
+            'services' => 'nullable|array',
             'status' => 'required|in:active,inactive'
         ]);
 
@@ -624,4 +665,141 @@ class CityZoneController extends Controller
             'data' => $stats
         ]);
     }
+
+
+    public function pricingRules($cityId)
+    {
+        $city = City::findOrFail($cityId);
+
+        $allRules = PricingRule::where('status', 'active')
+            ->orderBy('country')
+            ->orderBy('product')
+            ->orderBy('vehicle_category')
+            ->orderBy('name')
+            ->get();
+
+        $assigned = CityPricingRule::with('pricingRule')
+            ->where('city_id', $city->id)
+            ->get();
+
+        return response()->json([
+            'status' => true,
+            'data' => [
+                'city' => $city,
+                'pricing_rules' => $allRules,
+                'assigned_rules' => $assigned,
+            ],
+        ]);
+    }
+
+    public function updatePricingRules(Request $request, $cityId)
+    {
+        $city = City::findOrFail($cityId);
+
+        $data = $request->validate([
+            'rules' => 'required|array',
+            'rules.*.product' => 'required|string|max:100',
+            'rules.*.vehicle_type' => 'required|string|max:100',
+            'rules.*.pricing_rule_id' => 'required|exists:pricing_rules,id',
+            'rules.*.is_default' => 'nullable|boolean',
+        ]);
+
+        foreach ($data['rules'] as $rule) {
+            CityPricingRule::updateOrCreate(
+                [
+                    'city_id' => $city->id,
+                    'product' => $rule['product'],
+                    'vehicle_type' => $rule['vehicle_type'],
+                ],
+                [
+                    'pricing_rule_id' => $rule['pricing_rule_id'],
+                    'is_default' => $rule['is_default'] ?? true,
+                ]
+            );
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'City pricing rules updated successfully',
+            'data' => CityPricingRule::with('pricingRule')
+                ->where('city_id', $city->id)
+                ->get(),
+        ]);
+    }
+
+
+
+    public function serviceZonePricingRules($zoneId)
+    {
+        $zone = ServiceZone::with('city')->findOrFail($zoneId);
+
+        $allRules = PricingRule::where('status', 'active')
+            ->orderBy('country')
+            ->orderBy('product')
+            ->orderBy('vehicle_category')
+            ->orderBy('name')
+            ->get();
+
+        $cityRules = CityPricingRule::with('pricingRule')
+            ->where('city_id', $zone->city_id)
+            ->get();
+
+        $zoneRules = ServiceZonePricingRule::with('pricingRule')
+            ->where('service_zone_id', $zone->id)
+            ->get();
+
+        return response()->json([
+            'status' => true,
+            'data' => [
+                'zone' => $zone,
+                'use_city_pricing' => (bool) $zone->use_city_pricing,
+                'pricing_rules' => $allRules,
+                'city_rules' => $cityRules,
+                'zone_rules' => $zoneRules,
+            ],
+        ]);
+    }
+
+    public function updateServiceZonePricingRules(Request $request, $zoneId)
+    {
+        $zone = ServiceZone::findOrFail($zoneId);
+
+        $data = $request->validate([
+            'use_city_pricing' => 'required|boolean',
+            'rules' => 'nullable|array',
+            'rules.*.product' => 'required|string|max:100',
+            'rules.*.vehicle_type' => 'required|string|max:100',
+            'rules.*.pricing_rule_id' => 'required|exists:pricing_rules,id',
+        ]);
+
+        $zone->update([
+            'use_city_pricing' => $data['use_city_pricing'],
+        ]);
+
+        if ($data['use_city_pricing']) {
+            ServiceZonePricingRule::where('service_zone_id', $zone->id)->delete();
+        } else {
+            foreach (($data['rules'] ?? []) as $rule) {
+                ServiceZonePricingRule::updateOrCreate(
+                    [
+                        'service_zone_id' => $zone->id,
+                        'product' => $rule['product'],
+                        'vehicle_type' => $rule['vehicle_type'],
+                    ],
+                    [
+                        'pricing_rule_id' => $rule['pricing_rule_id'],
+                    ]
+                );
+            }
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Service zone pricing rules updated successfully',
+            'data' => ServiceZonePricingRule::with('pricingRule')
+                ->where('service_zone_id', $zone->id)
+                ->get(),
+        ]);
+    }
+
 }

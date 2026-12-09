@@ -5,7 +5,13 @@ import axiosInstance from '@/lib/axios';
 export interface City {
     id: number;
     name: string;
-    country: string;
+    country: string
+    country_code?: string
+    state?: string
+    state_code?: string
+    lat?: number | string
+    lng?: number | string
+    place_id?: string;
     timezone?: string;
     currency?: string;
     services?: string[];
@@ -132,6 +138,16 @@ class CityZoneService {
         await axiosInstance.delete(`/admin/cities/${id}`);
     }
 
+    async getCityPricingRules(id: number): Promise<any> {
+        const response = await axiosInstance.get(`/admin/cities/${id}/pricing-rules`);
+        return response.data.data;
+    }
+
+    async updateCityPricingRules(id: number, rules: any[]): Promise<any> {
+        const response = await axiosInstance.put(`/admin/cities/${id}/pricing-rules`, { rules });
+        return response.data.data;
+    }
+
     // ==================== SERVICE ZONES ====================
 
     async getServiceZones(params?: any): Promise<ServiceZone[]> {
@@ -160,6 +176,19 @@ class CityZoneService {
 
     async deleteServiceZone(id: number): Promise<void> {
         await axiosInstance.delete(`/admin/service-zones/${id}`);
+    }
+
+    async getServiceZonePricingRules(id: number): Promise<any> {
+        const response = await axiosInstance.get(`/admin/service-zones/${id}/pricing-rules`);
+        return response.data.data;
+    }
+
+    async updateServiceZonePricingRules(id: number, useCityPricing: boolean, rules: any[]): Promise<any> {
+        const response = await axiosInstance.put(`/admin/service-zones/${id}/pricing-rules`, {
+            use_city_pricing: useCityPricing,
+            rules,
+        });
+        return response.data.data;
     }
 
     // ==================== TRANSPORTATION HUBS ====================

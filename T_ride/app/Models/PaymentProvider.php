@@ -23,6 +23,12 @@ class PaymentProvider extends Model
         'total_processed'
     ];
 
+    protected $hidden = [
+        'api_key',
+        'secret_key',
+        'credentials',
+    ];
+
     protected $casts = [
         'credentials' => 'array',
         'is_active' => 'boolean',

@@ -3,9 +3,14 @@ import axios from 'axios';
 // Create axios instance with default config
 const axiosInstance = axios.create({
     baseURL: '/api',
+    withCredentials: true,
+    withXSRFToken: true,
+    xsrfCookieName: 'XSRF-TOKEN',
+    xsrfHeaderName: 'X-XSRF-TOKEN',
     headers: {
         'Content-Type': 'application/json',
-        'Accept': 'application/json',
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
     },
 });
 
@@ -20,7 +25,7 @@ axiosInstance.interceptors.request.use(
     },
     (error) => {
         return Promise.reject(error);
-    }
+    },
 );
 
 // Response interceptor for error handling
@@ -33,7 +38,7 @@ axiosInstance.interceptors.response.use(
             localStorage.removeItem('user');
         }
         return Promise.reject(error);
-    }
+    },
 );
 
 export default axiosInstance;

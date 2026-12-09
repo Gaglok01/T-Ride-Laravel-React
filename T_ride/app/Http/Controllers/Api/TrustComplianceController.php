@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 
 use App\Models\Driver;
+use App\Services\DriverOnboardingCompletionService;
 use App\Models\City;
 use App\Models\EnforcementRule;
 use App\Models\DocumentQueueItem;
@@ -14,13 +15,110 @@ class TrustComplianceController extends Controller
 {
     public function getDashboardStats()
     {
+        $drivers = Driver::all();
+
+        $compliant = 0;
+        $warning = 0;
+        $nonCompliant = 0;
+        $restricted = 0;
+        $expiring7d = 0;
+
+        foreach ($drivers as $driver) {
+            $documentStatuses = DocumentQueueItem::where('driver_id', $driver->id)
+                ->whereIn('document_type', [
+                    'license_front',
+                    'license_back',
+                    'insurance',
+                    'vehicle_registration',
+                    'image',
+                ])
+                ->pluck('status', 'document_type')
+                ->toArray();
+
+            $requiredDocumentStatuses = [
+                $documentStatuses['license_front'] ?? null,
+                $documentStatuses['license_back'] ?? null,
+                $documentStatuses['insurance'] ?? null,
+                $documentStatuses['vehicle_registration'] ?? null,
+                $documentStatuses['image'] ?? null,
+            ];
+
+            $documentsApproved = collect($requiredDocumentStatuses)
+                ->every(fn ($status) => $status === 'approved');
+
+            $backgroundApproved = in_array(
+                $driver->background_check_status,
+                ['approved', 'clear'],
+                true
+            );
+
+            $faceApproved = $driver->face_verification_status === 'approved';
+
+            $hasRejectedRequirement =
+                in_array('rejected', $requiredDocumentStatuses, true)
+                || in_array($driver->background_check_status, ['failed', 'rejected'], true)
+                || ($driver->license_expiration && $driver->license_expiration->isPast())
+                || ($driver->insurance_expiration && $driver->insurance_expiration->isPast());
+
+            $needsManualReview =
+                $driver->account_status === 'pending_review'
+                || in_array('pending_review', $requiredDocumentStatuses, true)
+                || in_array('manual_review', $requiredDocumentStatuses, true);
+
+            $fullyCompliant =
+                $documentsApproved
+                && $backgroundApproved
+                && $faceApproved
+                && $driver->account_status === 'approved'
+                && $driver->status === 'Active';
+
+            $dispatchActive =
+                (bool) $driver->admin_override
+                || $fullyCompliant;
+
+            if (!$driver->admin_override && $fullyCompliant) {
+                $compliant++;
+            } elseif (!$driver->admin_override
+                && (
+                    $hasRejectedRequirement
+                    || in_array($driver->account_status, ['rejected', 'suspended'], true)
+                    || $driver->status === 'Inactive'
+                )) {
+                $nonCompliant++;
+            } elseif (!$driver->admin_override && $needsManualReview) {
+                $warning++;
+            }
+
+            if (!$dispatchActive) {
+                $restricted++;
+            }
+
+            $expirations = collect([
+                $driver->license_expiration,
+                $driver->insurance_expiration,
+            ])->filter();
+
+            if ($expirations->contains(function ($date) {
+                $days = now()->startOfDay()
+                    ->diffInDays($date->copy()->startOfDay(), false);
+
+                return $days >= 0 && $days <= 7;
+            })) {
+                $expiring7d++;
+            }
+        }
+
         $stats = [
-            'compliant' => Driver::where('status', 'Compliant')->count(),
-            'warning' => Driver::where('status', 'Warning')->count(),
-            'non_compliant' => Driver::where('status', 'Non-Compliant')->count(),
-            'restricted' => Driver::where('status', 'Restricted')->count(),
-            'expiring_7d' => 0, // In real app, calculate based on dates
-            'pending_review' => DocumentQueueItem::where('status', 'pending')->count(),
+            'compliant' => $compliant,
+            'warning' => $warning,
+            'non_compliant' => $nonCompliant,
+            'restricted' => $restricted,
+            'expiring_7d' => $expiring7d,
+            'pending_review' => DocumentQueueItem::whereIn('status', [
+                'pending',
+                'pending_review',
+                'manual_review',
+            ])->count(),
         ];
 
         return response()->json(['status' => true, 'data' => $stats]);
@@ -28,19 +126,155 @@ class TrustComplianceController extends Controller
 
     public function getDrivers()
     {
-        $drivers = Driver::with('type')->get()->map(function($driver) {
+        $drivers = Driver::with('type')->get()->map(function ($driver) {
+            $documentStatuses = DocumentQueueItem::where('driver_id', $driver->id)
+                ->whereIn('document_type', [
+                    'license_front',
+                    'license_back',
+                    'insurance',
+                    'vehicle_registration',
+                    'image',
+                ])
+                ->pluck('status', 'document_type')
+                ->toArray();
+
+            $singleDocumentStatus = function (string $type) use ($documentStatuses) {
+                $status = $documentStatuses[$type] ?? null;
+
+                return match ($status) {
+                    'approved' => 'Approved',
+                    'rejected' => 'Rejected',
+                    'pending_review', 'manual_review' => 'Pending Review',
+                    'pending' => 'Pending',
+                    default => 'Missing',
+                };
+            };
+
+            $licenseFront = $documentStatuses['license_front'] ?? null;
+            $licenseBack = $documentStatuses['license_back'] ?? null;
+
+            if ($licenseFront === 'rejected' || $licenseBack === 'rejected') {
+                $licenseStatus = 'Rejected';
+            } elseif (in_array($licenseFront, ['pending_review', 'manual_review'], true)
+                || in_array($licenseBack, ['pending_review', 'manual_review'], true)) {
+                $licenseStatus = 'Pending Review';
+            } elseif ($licenseFront === 'pending' || $licenseBack === 'pending') {
+                $licenseStatus = 'Pending';
+            } elseif ($licenseFront === 'approved' && $licenseBack === 'approved') {
+                if ($driver->license_expiration && $driver->license_expiration->isPast()) {
+                    $licenseStatus = 'Expired';
+                } elseif ($driver->license_expiration && now()->diffInDays($driver->license_expiration, false) <= 30) {
+                    $licenseStatus = 'Expiring';
+                } else {
+                    $licenseStatus = $driver->license_expiration ? 'Valid' : 'Approved';
+                }
+            } else {
+                $licenseStatus = 'Missing';
+            }
+
+            $insuranceStatus = $singleDocumentStatus('insurance');
+
+            if ($insuranceStatus === 'Approved' && $driver->insurance_expiration) {
+                if ($driver->insurance_expiration->isPast()) {
+                    $insuranceStatus = 'Expired';
+                } elseif (now()->diffInDays($driver->insurance_expiration, false) <= 30) {
+                    $insuranceStatus = 'Expiring';
+                } else {
+                    $insuranceStatus = 'Valid';
+                }
+            }
+
+            $vehicleStatus = $singleDocumentStatus('vehicle_registration');
+
+            $backgroundStatus = match ($driver->background_check_status) {
+                'approved', 'clear' => 'Cleared',
+                'failed', 'rejected' => 'Rejected',
+                'pending', 'in_progress' => 'Pending',
+                'not_checked', 'not_started', null => 'Not Started',
+                default => ucwords(str_replace('_', ' ', $driver->background_check_status)),
+            };
+
+            $requiredDocumentStatuses = [
+                $documentStatuses['license_front'] ?? null,
+                $documentStatuses['license_back'] ?? null,
+                $documentStatuses['insurance'] ?? null,
+                $documentStatuses['vehicle_registration'] ?? null,
+                $documentStatuses['image'] ?? null,
+            ];
+
+            $documentsApproved = collect($requiredDocumentStatuses)
+                ->every(fn ($status) => $status === 'approved');
+
+            $backgroundApproved = in_array(
+                $driver->background_check_status,
+                ['approved', 'clear'],
+                true
+            );
+
+            $faceApproved = $driver->face_verification_status === 'approved';
+
+            if ($driver->admin_override) {
+                $complianceStatus = 'Admin Override';
+            } elseif (in_array($driver->account_status, ['rejected', 'suspended'], true)
+                || $driver->status === 'Inactive'
+                || in_array('rejected', $requiredDocumentStatuses, true)
+                || in_array($driver->background_check_status, ['failed', 'rejected'], true)) {
+                $complianceStatus = 'Non-Compliant';
+            } elseif ($documentsApproved && $backgroundApproved && $faceApproved
+                && $driver->account_status === 'approved'
+                && $driver->status === 'Active') {
+                $complianceStatus = 'Compliant';
+            } elseif ($driver->account_status === 'pending_review'
+                || in_array('pending_review', $requiredDocumentStatuses, true)
+                || in_array('manual_review', $requiredDocumentStatuses, true)) {
+                $complianceStatus = 'Warning';
+            } else {
+                $complianceStatus = 'Pending';
+            }
+
+            $expirationDates = collect([
+                $driver->license_expiration,
+                $driver->insurance_expiration,
+            ])->filter();
+
+            $expiring = '—';
+
+            if ($expirationDates->isNotEmpty()) {
+                $nearestExpiration = $expirationDates->sort()->first();
+                $daysRemaining = now()->startOfDay()
+                    ->diffInDays($nearestExpiration->copy()->startOfDay(), false);
+
+                if ($daysRemaining < 0) {
+                    $expiring = 'Overdue';
+                } elseif ($daysRemaining <= 30) {
+                    $expiring = $daysRemaining . 'd';
+                }
+            }
+
+            $dispatchActive = (bool) $driver->admin_override
+                || (
+                    $driver->account_status === 'approved'
+                    && $driver->status === 'Active'
+                    && $documentsApproved
+                    && $backgroundApproved
+                    && $faceApproved
+                );
+
             return [
                 'db_id' => $driver->id,
-                'id' => "DRV-" . str_pad($driver->id, 3, '0', STR_PAD_LEFT),
+                'id' => $driver->driver_id ?: ("DRV-" . str_pad($driver->id, 3, '0', STR_PAD_LEFT)),
                 'name' => $driver->name,
                 'city' => $driver->city ?? 'Unknown',
-                'license' => $driver->license_status ?? 'Valid',
-                'insurance' => $driver->insurance_status ?? 'Valid',
-                'background' => $driver->background_check_status ?? 'Cleared',
-                'vehicle' => $driver->vehicle_status ?? 'Valid',
-                'expiring' => $driver->expiring_in ?? '—',
-                'dispatch' => $driver->account_status ?? 'Active',
-                'status' => $driver->status ?? 'Compliant'
+                'license' => $licenseStatus,
+                'insurance' => $insuranceStatus,
+                'background' => $backgroundStatus,
+                'vehicle' => $vehicleStatus,
+                'face' => $faceApproved ? 'Verified' : ($driver->face_verification_status ?? 'Not Started'),
+                'expiring' => $expiring,
+                'dispatch' => $dispatchActive ? 'Active' : 'Restricted',
+                'status' => $complianceStatus,
+                'admin_override' => (bool) $driver->admin_override,
+                'account_status' => $driver->account_status,
             ];
         });
 
@@ -50,7 +284,11 @@ class TrustComplianceController extends Controller
     public function getDocumentQueue()
     {
         $queue = DocumentQueueItem::with('driver')
-            ->where('status', 'pending')
+            ->whereIn('status', [
+                'pending',
+                'pending_review',
+                'manual_review',
+            ])
             ->get()
             ->map(function($item) {
                 return [
@@ -117,49 +355,43 @@ class TrustComplianceController extends Controller
 
     public function processDocument(Request $request, $id)
     {
+        $request->validate([
+            'status' => 'required|in:approved,rejected',
+            'reason' => 'required_if:status,rejected|nullable|string|max:1000',
+        ]);
+
         $item = DocumentQueueItem::findOrFail($id);
-        $status = $request->status; // approved or rejected
-        
+        $status = $request->status;
+
         $item->status = $status;
-        if ($status === 'rejected') {
-            $item->rejection_reason = $request->reason;
-        }
+        $item->rejection_reason =
+            $status === 'rejected'
+                ? $request->reason
+                : null;
         $item->save();
 
         $driver = $item->driver;
 
+        $onboardingStatus = null;
+
         if ($driver) {
             if ($status === 'rejected') {
                 $driver->update([
-                    'account_status' => 'rejected',
+                    'is_online' => false,
                 ]);
             }
 
-            if ($status === 'approved') {
-                $remainingPending = DocumentQueueItem::where('driver_id', $driver->id)
-                    ->where('status', 'pending')
-                    ->count();
-
-                $remainingRejected = DocumentQueueItem::where('driver_id', $driver->id)
-                    ->where('status', 'rejected')
-                    ->count();
-
-                if ($remainingPending === 0 && $remainingRejected === 0) {
-                    $driver->update([
-                        'account_status' => 'approved',
-                        'status' => 'Active',
-                        'license_status' => 'Valid',
-                        'insurance_status' => 'Valid',
-                        'vehicle_status' => 'Valid',
-                        'background_check_status' => $driver->background_check_status ?: 'cleared',
-                        'status' => 'Active',
-                    ]);
-                }
-            }
+            $onboardingStatus = app(DriverOnboardingCompletionService::class)
+                ->evaluate($driver->fresh());
         }
-        
-        return response()->json(['status' => true, 'message' => "Document " . ucfirst($status)]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Document ' . ucfirst($status),
+            'onboarding_status' => $onboardingStatus,
+        ]);
     }
+
     public function approveDriverForTesting($id)
     {
         $driver = Driver::findOrFail($id);
@@ -187,9 +419,18 @@ class TrustComplianceController extends Controller
         if ($driver->admin_override) {
             $driver->account_status = 'approved';
             $driver->status = 'Active';
+            $driver->is_online = false;
+            $driver->save();
+        } else {
+            $driver->account_status = 'pending';
+            $driver->is_online = false;
+            $driver->save();
+
+            app(DriverOnboardingCompletionService::class)
+                ->evaluate($driver->fresh());
         }
 
-        $driver->save();
+        $driver->refresh();
 
         return response()->json([
             'status' => true,

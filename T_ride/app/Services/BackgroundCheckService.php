@@ -93,7 +93,7 @@ class BackgroundCheckService
 
                 // Map API status to our internal status
                 $status = match ($data['status'] ?? '') {
-                    'C' => 'verified',   // Complete
+                    'C' => 'completed',  // Complete
                     'P' => 'pending',    // Pending
                     'A' => 'pending',    // Awaiting Applicant
                     default => 'pending',

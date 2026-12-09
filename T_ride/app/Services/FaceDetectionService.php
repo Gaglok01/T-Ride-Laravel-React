@@ -68,8 +68,8 @@ class FaceDetectionService
 
             if ($confidence < 90) {
                 return [
-                    'status' => 'pending_review',
-                    'reason' => 'Face detection confidence is low.',
+                    'status' => 'rejected',
+                    'reason' => 'Face is not clear enough. Please retake your selfie.',
                     'face_count' => 1,
                     'confidence' => $confidence,
                     'brightness' => $brightness,
@@ -115,4 +115,75 @@ class FaceDetectionService
             ];
         }
     }
+
+    public function compareDriverIdentity(string $selfiePath, string $licensePath): array
+    {
+        $selfieFullPath = Storage::disk('public')->path($selfiePath);
+        $licenseFullPath = Storage::disk('public')->path($licensePath);
+
+        if (!file_exists($selfieFullPath)) {
+            return [
+                'status' => 'rejected',
+                'score' => null,
+                'reason' => 'Selfie photo was not found.',
+            ];
+        }
+
+        if (!file_exists($licenseFullPath)) {
+            return [
+                'status' => 'pending_review',
+                'score' => null,
+                'reason' => 'License photo was not found for face comparison.',
+            ];
+        }
+
+        try {
+            $result = $this->rekognition->compareFaces([
+                'SourceImage' => [
+                    'Bytes' => file_get_contents($selfieFullPath),
+                ],
+                'TargetImage' => [
+                    'Bytes' => file_get_contents($licenseFullPath),
+                ],
+                'SimilarityThreshold' => 0,
+            ]);
+
+            $matches = $result['FaceMatches'] ?? [];
+            $score = 0.0;
+
+            foreach ($matches as $match) {
+                $score = max($score, (float) ($match['Similarity'] ?? 0));
+            }
+
+            if ($score >= 90) {
+                return [
+                    'status' => 'approved',
+                    'score' => round($score, 2),
+                    'reason' => null,
+                ];
+            }
+
+            if ($score >= 80) {
+                return [
+                    'status' => 'pending_review',
+                    'score' => round($score, 2),
+                    'reason' => 'Face match score needs manual review.',
+                ];
+            }
+
+            return [
+                'status' => 'rejected',
+                'score' => round($score, 2),
+                'reason' => 'The selfie does not match the driver license photo.',
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'status' => 'pending_review',
+                'score' => null,
+                'reason' => 'Face comparison could not be completed automatically.',
+                'error' => $e->getMessage(),
+            ];
+        }
+    }
+
 }

@@ -45,6 +45,7 @@ class Driver extends Model
     ];
 
     protected $casts = [
+        'eligible_products' => 'array',
         'documents' => 'array',
         'parsed_documents' => 'array',
         'license_expiration' => 'date',

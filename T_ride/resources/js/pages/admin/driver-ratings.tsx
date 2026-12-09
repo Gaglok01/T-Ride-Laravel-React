@@ -51,11 +51,12 @@ export default function DriverRatings() {
         fetchData()
     }, [])
 
-    const handleModerate = async (newStatus: string) => {
-        if (!selectedReview) return
+    const handleModerate = async (newStatus: string, reviewOverride?: Review) => {
+        const targetReview = reviewOverride || selectedReview
+        if (!targetReview) return
         try {
             setIsActionLoading(true)
-            const id = selectedReview.id.replace('RAT-', '')
+            const id = targetReview.id.replace('RAT-', '')
             const res = await axios.patch(`/admin/driver-ratings/reviews/${id}/moderate`, { status: newStatus })
             if (res.data.success) {
                 fetchData()
@@ -72,7 +73,7 @@ export default function DriverRatings() {
         if (!selectedReview) return
         try {
             setIsActionLoading(true)
-            const id = selectedReview.id.replace('RAT-', '')
+            const id = targetReview.id.replace('RAT-', '')
             const res = await axios.delete(`/admin/driver-ratings/reviews/${id}`)
             if (res.data.success) {
                 fetchData()
@@ -103,12 +104,12 @@ export default function DriverRatings() {
             if (statsRes.data.success) {
                 const data = statsRes.data.data;
                 setStats({
-                    avg_driver_rating: data.overall_rating || data.avg_driver_rating || 4.72,
-                    avg_rider_rating: data.avg_rider_rating || 4.85,
-                    reviews_today: data.total_reviews || data.reviews_today || 1234,
-                    flagged_count: data.flagged_content || data.flagged_count || 18,
-                    outliers_count: data.outliers_count || 7,
-                    overrides_count: data.overrides_count || 3
+                    avg_driver_rating: data.overall_rating || data.avg_driver_rating || 0,
+                    avg_rider_rating: data.avg_rider_rating || 0,
+                    reviews_today: data.total_reviews || data.reviews_today || 0,
+                    flagged_count: data.flagged_content || data.flagged_count || 0,
+                    outliers_count: data.outliers_count || 0,
+                    overrides_count: data.overrides_count || 0
                 })
             }
 
@@ -116,13 +117,13 @@ export default function DriverRatings() {
             if (reviewsRes.data.success) {
                 setReviews(reviewsRes.data.data.map((r: any) => ({
                     id: `RAT-${String(r.id).padStart(3, '0')}`,
-                    trip_id: r.trip_id || `TRIP-${Math.floor(Math.random() * 9000) + 1000}`,
+                    trip_id: r.trip_id || '-',
                     rider: r.rider || 'Unknown Rider',
                     driver: r.driver || 'Unknown Driver',
-                    rating_rd: r.rating_rd || r.rating || 5,
-                    rating_dr: r.rating_dr || Math.floor(Math.random() * 2) + 4,
-                    comment: r.text || r.comment || '—',
-                    status: (r.flagged || r.is_flagged) ? 'Escalated' : (r.status === 'active' ? 'Approved' : 'Under Review'),
+                    rating_rd: r.rating_rd ?? r.rating ?? null,
+                    rating_dr: r.rating_dr ?? null,
+                    comment: r.text || r.comment || r.driver_comment || '—',
+                    status: (r.flagged || r.is_flagged) ? 'Escalated' : (r.status === 'active' || r.status === 'Approved' ? 'Approved' : 'Under Review'),
                     date: r.date || 'Today'
                 })))
             } else {
@@ -191,7 +192,7 @@ export default function DriverRatings() {
             <div className="bg-tride-card border border-tride-border rounded-[2.5rem] overflow-hidden shadow-sm min-h-[500px]">
                 {/* Internal Tabs - same as driver-tiers.tsx */}
                 <div className="flex gap-1 p-4 border-b border-tride-border overflow-x-auto no-scrollbar scrollbar-hide">
-                    {["All Reviews", `Moderation Queue (${stats?.flagged_count || 18})`, "Outlier Rules", "Override Audit"].map((tab) => {
+                    {["All Reviews", `Moderation Queue (${stats?.flagged_count || 0})`, "Outlier Rules", "Override Audit"].map((tab) => {
                         const isActive = activeTab === tab || (activeTab.startsWith("Moderation Queue") && tab.startsWith("Moderation Queue"));
                         return (
                             <Button
@@ -366,13 +367,27 @@ export default function DriverRatings() {
                                                     <span className="italic">"{review.comment}"</span>
                                                 </div>
                                                 <div className="flex flex-wrap items-center gap-4">
-                                                    <Button variant="secondary" className="h-9 px-4 rounded-xl text-xs font-bold bg-white/5 border-tride-border hover:bg-white/10">
+                                                    <Button
+                                                        variant="secondary"
+                                                        className="h-9 px-4 rounded-xl text-xs font-bold bg-white/5 border-tride-border hover:bg-white/10"
+                                                        onClick={() => handleModerate('active', review)}
+                                                    >
                                                         <Check size={14} className="mr-2" /> Approve
                                                     </Button>
-                                                    <Button variant="secondary" className="h-9 px-4 rounded-xl text-xs font-bold bg-white/5 border-tride-border hover:bg-white/10">
+                                                    <Button
+                                                        variant="secondary"
+                                                        className="h-9 px-4 rounded-xl text-xs font-bold bg-white/5 border-tride-border hover:bg-white/10"
+                                                        onClick={() => handleModerate('active', review)}
+                                                    >
                                                         <XCircle size={14} className="mr-2" /> Dismiss
                                                     </Button>
-                                                    <Button className="h-9 px-4 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white shadow-lg border-none">
+                                                    <Button
+                                                        className="h-9 px-4 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white shadow-lg border-none"
+                                                        onClick={() => {
+                                                            setSelectedReview(review)
+                                                            setIsStatusModalOpen(true)
+                                                        }}
+                                                    >
                                                         <ShieldAlert size={14} className="mr-2" /> Override Rating
                                                     </Button>
                                                 </div>
@@ -417,27 +432,11 @@ export default function DriverRatings() {
                                         <p className="text-sm text-tride-text-muted font-medium">History of manual rating adjustments by administrators</p>
                                     </div>
                                     
-                                    <div className="space-y-4">
-                                        {[
-                                            { user: "Admin Sarah", action: "Override rating 1 → 4", target: "TRIP-8820", reason: "Rider admitted mistake, wrong driver rated", time: "3 hours ago" },
-                                            { user: "Admin Mike", action: "Dismissed outlier flag", target: "TRIP-8790", reason: "Legitimate low rating verified with rider", time: "1 day ago" },
-                                            { user: "Admin Sarah", action: "Removed rating", target: "TRIP-8750", reason: "Abusive comment in review, TOS violation", time: "2 days ago" },
-                                        ].map((audit, i) => (
-                                            <div key={i} className="p-5 bg-tride-hover/30 border border-tride-border rounded-[1.5rem] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                                <div>
-                                                    <div className="flex flex-wrap items-center gap-3 mb-1">
-                                                        <span className="text-sm font-bold text-tride-text">{audit.user}</span>
-                                                        <span className="hidden sm:inline w-1.5 h-1.5 rounded-full bg-tride-text-muted/30"></span>
-                                                        <span className="text-xs font-black text-tride-yellow uppercase tracking-tighter">{audit.action}</span>
-                                                        <span className="text-[10px] font-mono bg-white/5 px-2 py-0.5 rounded border border-white/10 text-tride-text-muted">{audit.target}</span>
-                                                    </div>
-                                                    <p className="text-xs text-tride-text-muted italic">{audit.reason}</p>
-                                                </div>
-                                                <div className="text-[10px] font-bold text-tride-text-muted flex items-center gap-2 shrink-0">
-                                                    <Clock size={12} /> {audit.time}
-                                                </div>
-                                            </div>
-                                        ))}
+                                    <div className="p-10 bg-tride-hover/30 border border-tride-border rounded-[1.5rem] text-center">
+                                        <p className="text-sm font-bold text-tride-text">No override audit history yet.</p>
+                                        <p className="text-xs text-tride-text-muted mt-2">
+                                            Manual rating overrides will appear here after a real override workflow is implemented.
+                                        </p>
                                     </div>
                                 </div>
                             )}

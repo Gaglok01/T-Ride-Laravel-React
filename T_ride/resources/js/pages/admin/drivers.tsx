@@ -29,6 +29,13 @@ interface Driver {
   driver_tier_id?: number
   trips: number
   vehicle_model: string
+  vehicle_make?: string
+  vehicle_year?: number | string
+  vehicle_plate_number?: string
+  eligible_products?: string[]
+  is_online?: boolean | number
+  city?: string
+  country?: string
   cnic?: string
   license_number?: string
   background_check_status?: string
@@ -140,12 +147,16 @@ export default function DriversPage() {
   // Applied filters
   const [appliedFilters, setAppliedFilters] = useState({
       status: "All",
-      driverId: ""
+      driverId: "",
+      type: "All",
+      city: "All"
   })
   // Temporary filters (local state for dropdown)
   const [tempFilters, setTempFilters] = useState({
       status: "All",
-      driverId: ""
+      driverId: "",
+      type: "All",
+      city: "All"
   })
   
   const [isStatusModalOpen, setIsStatusModalOpen] = useState(false)
@@ -245,7 +256,7 @@ export default function DriversPage() {
     status: string
   ) => {
     try {
-      await axios.patch(`/api/admin/drivers/${driverId}/status`, {
+      await axios.patch(`/admin/drivers/${driverId}/status`, {
         status,
       })
 
@@ -261,27 +272,69 @@ export default function DriversPage() {
       setIsModalOpen(true)
   }
 
+  const availableCities = Array.from(
+    new Set(
+      drivers
+        .map((driver) => driver.city?.trim())
+        .filter((city): city is string => Boolean(city))
+    )
+  ).sort()
+
   const filteredDrivers = drivers.filter((driver: Driver) => {
     const name = driver.name || ""
     const dId = driver.driver_id || ""
-    const matchesSearch = name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          dId.toLowerCase().includes(searchTerm.toLowerCase())
-    
-    const matchesStatus = appliedFilters.status === "All" || driver.status === appliedFilters.status
-    const matchesDriverId = appliedFilters.driverId === "" || dId.toLowerCase().includes(appliedFilters.driverId.toLowerCase())
-    const matchesType = activeTab === "All Drivers" || 
-                        (activeTab === "Ride Drivers" && driver.type?.type_name === "Ride") ||
-                        (activeTab === "Couriers" && driver.type?.type_name === "Courier") ||
-                        (activeTab === "Delivery" && driver.type?.type_name === "Delivery") ||
-                        (activeTab === "Pending Approval" && driver.status === "Pending")
+    const vehicle = driver.vehicle_model || ""
+    const city = driver.city || ""
+    const typeName = driver.type?.type_name || ""
 
-    return matchesSearch && matchesStatus && matchesType && matchesDriverId
+    const search = searchTerm.toLowerCase().trim()
+
+    const matchesSearch =
+      !search ||
+      name.toLowerCase().includes(search) ||
+      dId.toLowerCase().includes(search) ||
+      vehicle.toLowerCase().includes(search) ||
+      city.toLowerCase().includes(search)
+
+    const matchesStatus =
+      appliedFilters.status === "All" ||
+      driver.status === appliedFilters.status
+
+    const matchesDriverId =
+      appliedFilters.driverId === "" ||
+      dId.toLowerCase().includes(appliedFilters.driverId.toLowerCase())
+
+    const matchesFilterType =
+      appliedFilters.type === "All" ||
+      typeName === appliedFilters.type
+
+    const matchesCity =
+      appliedFilters.city === "All" ||
+      city === appliedFilters.city
+
+    const matchesTab =
+      activeTab === "All Drivers" ||
+      (activeTab === "Ride Drivers" &&
+        typeName !== "Courier" &&
+        typeName !== "Delivery") ||
+      (activeTab === "Couriers" && typeName === "Courier") ||
+      (activeTab === "Delivery" && typeName === "Delivery") ||
+      (activeTab === "Pending Approval" && driver.status === "Pending")
+
+    return (
+      matchesSearch &&
+      matchesStatus &&
+      matchesDriverId &&
+      matchesFilterType &&
+      matchesCity &&
+      matchesTab
+    )
   })
 
   // Clear all filters
   const clearFilters = () => {
-    setAppliedFilters({ status: "All", driverId: "" })
-    setTempFilters({ status: "All", driverId: "" })
+    setAppliedFilters({ status: "All", driverId: "", type: "All", city: "All" })
+    setTempFilters({ status: "All", driverId: "", type: "All", city: "All" })
     setShowFilters(false)
   }
 
@@ -304,7 +357,7 @@ export default function DriversPage() {
       const newStatus = driverToToggle.status === 'Active' ? 'Inactive' : 'Active'
       
       // Use PATCH endpoint specific for status update
-      await axios.patch(`/api/admin/drivers/${driverToToggle.id}/status`, {
+      await axios.patch(`/admin/drivers/${driverToToggle.id}/status`, {
           status: newStatus
       })
       
@@ -429,25 +482,52 @@ export default function DriversPage() {
                   className="w-full bg-tride-hover border border-tride-border rounded-2xl pl-12 pr-4 py-3 text-sm focus:outline-none focus:border-tride-yellow transition-all font-medium"
                 />
               </div>
-              <div className="flex items-center gap-2">
-                 <div className="relative group">
-                  <button className="flex items-center gap-3 bg-tride-hover border border-tride-border px-4 py-3 rounded-2xl text-xs font-bold text-tride-text min-w-[120px] justify-between hover:border-tride-yellow transition-colors uppercase tracking-wider">
-                    Type: All
-                    <ChevronDown size={14} className="text-tride-text-muted" />
-                  </button>
-                 </div>
-                 <div className="relative group">
-                  <button className="flex items-center gap-3 bg-tride-hover border border-tride-border px-4 py-3 rounded-2xl text-xs font-bold text-tride-text min-w-[120px] justify-between hover:border-tride-yellow transition-colors uppercase tracking-wider">
-                    City: All
-                    <ChevronDown size={14} className="text-tride-text-muted" />
-                  </button>
-                 </div>
-                 <div className="relative group">
-                  <button className="flex items-center gap-3 bg-tride-hover border border-tride-border px-4 py-3 rounded-2xl text-xs font-bold text-tride-text min-w-[120px] justify-between hover:border-tride-yellow transition-colors uppercase tracking-wider">
-                    Status: All
-                    <ChevronDown size={14} className="text-tride-text-muted" />
-                  </button>
-                 </div>
+              <div className="flex flex-wrap items-center gap-2">
+
+                <select
+                  value={appliedFilters.type}
+                  onChange={(e) =>
+                    setAppliedFilters((prev) => ({ ...prev, type: e.target.value }))
+                  }
+                  className="bg-tride-hover border border-tride-border px-4 py-3 rounded-2xl text-xs font-bold text-tride-text min-w-[140px] hover:border-tride-yellow transition-colors uppercase tracking-wider focus:outline-none focus:border-tride-yellow"
+                >
+                  <option value="All">Type: All</option>
+                  {types.map((type) => (
+                    <option key={type.id} value={type.type_name}>
+                      {type.type_name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={appliedFilters.city}
+                  onChange={(e) =>
+                    setAppliedFilters((prev) => ({ ...prev, city: e.target.value }))
+                  }
+                  className="bg-tride-hover border border-tride-border px-4 py-3 rounded-2xl text-xs font-bold text-tride-text min-w-[140px] hover:border-tride-yellow transition-colors uppercase tracking-wider focus:outline-none focus:border-tride-yellow"
+                >
+                  <option value="All">City: All</option>
+                  {availableCities.map((city) => (
+                    <option key={city} value={city}>
+                      {city}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={appliedFilters.status}
+                  onChange={(e) =>
+                    setAppliedFilters((prev) => ({ ...prev, status: e.target.value }))
+                  }
+                  className="bg-tride-hover border border-tride-border px-4 py-3 rounded-2xl text-xs font-bold text-tride-text min-w-[140px] hover:border-tride-yellow transition-colors uppercase tracking-wider focus:outline-none focus:border-tride-yellow"
+                >
+                  <option value="All">Status: All</option>
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Suspended">Suspended</option>
+                </select>
+
               </div>
             </div>
 
@@ -629,17 +709,25 @@ function DriverRow({ driver, onEdit, onDelete, onToggleStatus, onViewLocation }:
             </td>
             <td className="px-6 py-4 whitespace-nowrap">
                 <span className="px-3 py-1 rounded-full border border-tride-border text-[10px] font-black text-tride-text capitalize bg-tride-hover/30">
-                    {driver.type?.type_name || 'Ride'}
+                    {Array.isArray(driver.eligible_products) && driver.eligible_products.length
+                        ? driver.eligible_products.join(' / ')
+                        : driver.type?.type_name || 'Ride'}
                 </span>
             </td>
             <td className="px-6 py-4 whitespace-nowrap">
-                <div className="text-[11px] font-bold text-tride-text">{driver.vehicle_model || "Toyota Camry 2022"}</div>
-                <div className="text-[10px] text-tride-text-muted font-mono uppercase tracking-widest mt-0.5">GR-2345-22</div>
+                <div className="text-[11px] font-bold text-tride-text">
+                    {[driver.vehicle_year, driver.vehicle_make, driver.vehicle_model]
+    .filter(Boolean)
+    .join(' ') || 'N/A'}
+                </div>
+                <div className="text-[10px] text-tride-text-muted font-mono uppercase tracking-widest mt-0.5">
+                    {driver.vehicle_plate_number || "N/A"}
+                </div>
             </td>
             <td className="px-6 py-4 whitespace-nowrap">
                 <div className="flex items-center gap-2">
                     <span className="text-[11px] font-bold text-tride-text-muted truncate max-w-[80px]" title={driver.location}>
-                        {driver.location || "N/A"}
+                        {driver.city || driver.location || 'N/A'}
                     </span>
                     {(driver.user?.lat || driver.lat) && (
                         <button 
@@ -660,12 +748,12 @@ function DriverRow({ driver, onEdit, onDelete, onToggleStatus, onViewLocation }:
                 </div>
             </td>
             <td className="px-6 py-4 whitespace-nowrap">
-                <span className="text-[11px] font-black text-tride-text">$12,450</span>
+                <span className="text-[11px] font-black text-tride-text">--</span>
             </td>
             <td className="px-6 py-4 whitespace-nowrap">
                 <div className="flex items-center gap-2">
                     {(() => {
-                        const status = driver.background_check_status || 'verified'
+                        const status = driver.background_check_status || 'not_checked'
                         const styles: Record<string, string> = {
                             verified: 'bg-blue-600 text-white',
                             pending: 'bg-amber-500/20 text-amber-500 border-amber-500/20',
@@ -676,7 +764,7 @@ function DriverRow({ driver, onEdit, onDelete, onToggleStatus, onViewLocation }:
                             verified: 'Verified',
                             pending: 'Pending',
                             failed: 'Failed',
-                            not_checked: 'No Docs',
+                            not_checked: 'Not Checked',
                         }
                         return (
                             <span className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase border border-transparent ${styles[status]}`}>

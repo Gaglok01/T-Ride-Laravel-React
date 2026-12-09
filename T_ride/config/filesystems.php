@@ -38,6 +38,27 @@ return [
             'report' => false,
         ],
 
+        'manual_booking_pos' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private'),
+            'serve' => false,
+            'throw' => true,
+
+            'permissions' => [
+                'file' => [
+                    'public' => 0640,
+                    'private' => 0640,
+                ],
+                'dir' => [
+                    'public' => 02770,
+                    'private' => 02770,
+                ],
+            ],
+
+            'directory_visibility' => 'private',
+            'visibility' => 'private',
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

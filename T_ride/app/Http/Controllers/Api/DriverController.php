@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
 use App\Services\BackgroundCheckService;
+use App\Services\DriverOnboardingCompletionService;
 
 class DriverController extends Controller
 {
@@ -47,6 +48,10 @@ class DriverController extends Controller
             'location' => 'nullable|string',
             'lat' => 'nullable|numeric',
             'lng' => 'nullable|numeric',
+            'eligible_products' => 'sometimes|array',
+            'eligible_products.*' => 'string',
+            'account_status' => 'sometimes|in:pending,approved,rejected',
+            'admin_override' => 'sometimes|boolean',
         ]);
 
         // 🔹 At least one of CNIC or License is required
@@ -163,6 +168,48 @@ class DriverController extends Controller
     }
 
 
+    /**
+     * Admin: set a temporary password for a driver.
+     * The driver must replace it after the next successful login.
+     */
+    public function setTemporaryPassword(Request $request, $id)
+    {
+        $request->validate([
+            'password' => 'required|string|min:8|confirmed',
+        ]);
+
+        $driver = Driver::findOrFail($id);
+
+        $user = User::where('driver_id', $driver->id)
+            ->orWhere('id', $driver->user_id)
+            ->first();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'User account linked to this driver was not found.',
+            ], 404);
+        }
+
+        $user->password = $request->password;
+        $user->must_change_password = true;
+        $user->save();
+
+        // Invalidate existing API sessions so the temporary-password
+        // requirement cannot be bypassed by an already authenticated device.
+        $user->tokens()->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Temporary password set successfully.',
+            'data' => [
+                'driver_id' => $driver->id,
+                'user_id' => $user->id,
+                'must_change_password' => true,
+            ],
+        ]);
+    }
+
     // 🔹 SHOW
     public function show($id)
     {
@@ -200,6 +247,19 @@ class DriverController extends Controller
             'lat' => 'nullable|numeric',
             'lng' => 'nullable|numeric',
         ]);
+
+        // Fast path: allow admin to update eligible services without requiring CNIC/license fields.
+        if ($request->has('eligible_products') && count($request->except(['eligible_products'])) === 0) {
+            $driver = Driver::findOrFail($id);
+            $driver->eligible_products = array_values($request->eligible_products ?? []);
+            $driver->save();
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Driver services updated successfully.',
+                'data' => $driver->fresh(['type', 'user']),
+            ]);
+        }
 
         // 🔹 At least one of CNIC or License is required
         $cnic = $request->cnic;
@@ -250,6 +310,8 @@ class DriverController extends Controller
             $cnicChanged = $cnic && $cnic !== $driver->cnic;
             $licenseChanged = $licenseNumber && $licenseNumber !== $driver->license_number;
 
+            $previousAdminOverride = (bool) $driver->admin_override;
+
             // 🔹 Driver update
             $driver->update([
                 'name' => $request->name ?? $driver->name,
@@ -258,9 +320,36 @@ class DriverController extends Controller
                 'cnic' => $request->cnic ?? $driver->cnic,
                 'status' => $request->status ?? $driver->status,
                 'license_number' => $request->license_number ?? $driver->license_number,
+                'eligible_products' => $request->has('eligible_products')
+                    ? array_values($request->eligible_products)
+                    : $driver->eligible_products,
+                'account_status' => $request->account_status ?? $driver->account_status,
+                'admin_override' => $request->has('admin_override')
+                    ? (bool) $request->admin_override
+                    : $driver->admin_override,
                 'documents' => $request->documents ? [$request->documents] : $driver->documents,
                 'location' => $request->location ?? $driver->location,
             ]);
+
+            if ($request->has('admin_override')) {
+                $driver->refresh();
+
+                if ($driver->admin_override) {
+                    $driver->forceFill([
+                        'account_status' => 'approved',
+                        'status' => 'Active',
+                        'is_online' => false,
+                    ])->save();
+                } elseif ($previousAdminOverride) {
+                    $driver->forceFill([
+                        'account_status' => 'pending',
+                        'is_online' => false,
+                    ])->save();
+
+                    app(DriverOnboardingCompletionService::class)
+                        ->evaluate($driver->fresh());
+                }
+            }
 
             // 🔹 User update
             if ($user) {

@@ -13,11 +13,13 @@ class DispatchAttempt extends Model
         'driver_id',
         'attempt_number',
         'status',
+        'responded_at',
         'cooldown_until',
     ];
 
     protected $casts = [
         'cooldown_until' => 'datetime',
+        'responded_at' => 'datetime',
         'attempt_number' => 'integer',
     ];
 

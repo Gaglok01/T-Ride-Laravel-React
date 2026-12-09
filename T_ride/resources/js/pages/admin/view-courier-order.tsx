@@ -33,16 +33,24 @@ interface CourierOrderData {
 export default function ViewCourierOrder({ id }: { id: number }) {
     const [order, setOrder] = useState<CourierOrderData | null>(null)
     const [loading, setLoading] = useState(true)
+    const [debug, setDebug] = useState("starting")
 
     useEffect(() => {
         const fetchOrder = async () => {
             try {
                 const res = await axios.get(`/admin/courier-orders/${id}`)
+                setDebug(JSON.stringify(res.data).substring(0,300))
                 if (res.data.success) {
                     setOrder(res.data.data)
                 }
-            } catch (error) {
+            } catch (error: any) {
                 console.error("Failed to fetch order:", error)
+                setDebug(
+                    'ERROR: ' +
+                    (error?.response?.status || 'no-status') +
+                    ' | ' +
+                    JSON.stringify(error?.response?.data || error?.message)
+                )
             } finally {
                 setLoading(false)
             }
@@ -62,8 +70,13 @@ export default function ViewCourierOrder({ id }: { id: number }) {
 
     if (!order) {
         return (
-            <AdminLayout title="Order Details" description="Not found">
-                <div className="text-center text-white/50 py-12">Order not found</div>
+            <AdminLayout title="Order Details DEBUG 801" description="Not found">
+                <div className="text-center py-12">
+                    <div>Order not found</div>
+                    <pre style={{fontSize:'12px',whiteSpace:'pre-wrap'}}>
+                        {debug}
+                    </pre>
+                </div>
             </AdminLayout>
         )
     }

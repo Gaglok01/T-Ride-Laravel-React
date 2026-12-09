@@ -35,19 +35,14 @@ class FcmNotificationService
             $payload = [
                 'message' => [
                     'token' => $token,
-                    'notification' => [
-                        'title' => $title,
-                        'body' => $body,
-                    ],
                     'data' => array_map('strval', array_merge([
                         'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
+                        'type' => 'dispatch_request',
+                        'title' => $title,
+                        'body' => $body,
                     ], $data)),
                     'android' => [
                         'priority' => 'HIGH',
-                        'notification' => [
-                            'sound' => 'tride_dispatch',
-                            'channel_id' => 'tride_dispatch_requests_v7',
-                        ],
                     ],
                 ],
             ];

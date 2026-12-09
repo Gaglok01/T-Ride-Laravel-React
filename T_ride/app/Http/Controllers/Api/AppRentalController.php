@@ -17,7 +17,8 @@ class AppRentalController extends Controller
      */
     public function getItems(Request $request)
     {
-        $query = RentableItem::where('status', 'available');
+        $query = RentableItem::where('status', 'available')
+            ->where('approval_status', 'approved');
 
         if ($request->has('category')) {
             $query->where('category', $request->category);
@@ -40,7 +41,9 @@ class AppRentalController extends Controller
      */
     public function getItemDetail($id)
     {
-        $item = RentableItem::find($id);
+        $item = RentableItem::where('status', 'available')
+            ->where('approval_status', 'approved')
+            ->find($id);
 
         if (!$item) {
             return response()->json(['status' => false, 'message' => 'Item not found'], 404);
@@ -57,6 +60,13 @@ class AppRentalController extends Controller
      */
     public function bookItem(Request $request)
     {
+        // R1 safety gate: bookings remain disabled until
+        // server-side pricing, availability and payments are ready.
+        return response()->json([
+            'status' => false,
+            'message' => 'Rental bookings are temporarily unavailable.',
+        ], 503);
+
         $validator = Validator::make($request->all(), [
             'rentable_item_id' => 'required|exists:rentable_items,id',
             'user_name' => 'required|string',
